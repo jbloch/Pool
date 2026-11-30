@@ -348,7 +348,7 @@ public class PoolController {
      * Sets the specified Pentair bus circuit to the specified state.
      */
     private void setCircuitState(Circuit circuit, CircuitPowerState state) throws IOException {
-       bus.rpc(new CircuitStateChangeRequest(circuit, state), StateChangeResponse.class);
+        bus.rpc(new CircuitStateChangeRequest(circuit, state));
     }
 
     /**
@@ -402,8 +402,7 @@ public class PoolController {
      */
     private void setHeatConfiguration(int poolSeekTemp, int spaSeekTemp,
             PentairBus.HeatSource poolSource, PentairBus.HeatSource spaSource) throws IOException {
-        bus.rpc(new HeatConfigurationChangeRequest(poolSeekTemp, spaSeekTemp, poolSource, spaSource),
-                StateChangeResponse.class);
+        bus.rpc(new HeatConfigurationChangeRequest(poolSeekTemp, spaSeekTemp, poolSource, spaSource));
 
         // Attempt to propagate change to message processing thread to generate prompt status updates
         attemptToSendMessage(HeatStatusQuery.INSTANCE);
@@ -415,7 +414,7 @@ public class PoolController {
      * @throws IOException if we can't communicate with the pool controller
      */
     private HeatStatus refreshHeatStatus() throws IOException {
-        return bus.rpc(HeatStatusQuery.INSTANCE, HeatStatus.class);
+        return bus.rpc(HeatStatusQuery.INSTANCE);
     }
 
     /**
@@ -426,11 +425,11 @@ public class PoolController {
      * @throws IOException if we can't communicate with the pool controller
      */
     public void synchronizeClock() throws IOException {
-        bus.rpc(new ClockChangeRequest(LocalDateTime.now()), StateChangeResponse.class);
+        bus.rpc(new ClockChangeRequest(LocalDateTime.now()));
 
         executor.scheduleAtFixedRate(() -> {
             try {
-                bus.rpc(new ClockChangeRequest(LocalDateTime.now()), StateChangeResponse.class);
+                bus.rpc(new ClockChangeRequest(LocalDateTime.now()));
             } catch (Exception e) {
                 System.err.println("Could not synchronize clocks: " + e);
             }
