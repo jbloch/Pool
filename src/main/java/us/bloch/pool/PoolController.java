@@ -14,7 +14,7 @@ import us.bloch.pool.hardware.PentairBus.CircuitPowerState;
 
 /**
  * A programmatic interface to a swimming pool system. This class was designed to work atop the
- * {@link PentairBus} class, but could theoretically be ported to another systems. The pool
+ * {@link PentairBus} class, but could theoretically be ported to other systems. The pool
  * system includes a spa, a pump, a gas heater, a solar heater, and a light. This class is not
  * currently extensible: adding equipment to the system would require that the class be modified.
  *
@@ -348,7 +348,7 @@ public class PoolController {
      * Sets the specified Pentair bus circuit to the specified state.
      */
     private void setCircuitState(Circuit circuit, CircuitPowerState state) throws IOException {
-       rpc(new CircuitStateChangeRequest(circuit, state), StateChangeResponse.class);
+       bus.rpc(new CircuitStateChangeRequest(circuit, state), StateChangeResponse.class);
     }
 
     /**
@@ -402,7 +402,7 @@ public class PoolController {
      */
     private void setHeatConfiguration(int poolSeekTemp, int spaSeekTemp,
             PentairBus.HeatSource poolSource, PentairBus.HeatSource spaSource) throws IOException {
-        rpc(new HeatConfigurationChangeRequest(poolSeekTemp, spaSeekTemp, poolSource, spaSource),
+        bus.rpc(new HeatConfigurationChangeRequest(poolSeekTemp, spaSeekTemp, poolSource, spaSource),
                 StateChangeResponse.class);
 
         // Attempt to propagate change to message processing thread to generate prompt status updates
@@ -415,30 +415,7 @@ public class PoolController {
      * @throws IOException if we can't communicate with the pool controller
      */
     private HeatStatus refreshHeatStatus() throws IOException {
-        return rpc(HeatStatusQuery.INSTANCE, HeatStatus.class);
-    }
-
-    /**
-     * Puts the given request message on the bus, and waits for a response of the given type.
-     * Retries as necessary. todo add timeout version, perhaps backoff, etc. (Whatever it takes
-     * to make this work well.)
-     *
-     * @param request the request message
-     * @param responseType the class object for the response type
-     * @param <T> the response type
-     * @return the response
-     */
-    private <T extends Message> T rpc(Message request, Class<T> responseType) throws IOException {
-        Message response;
-        do {
-            bus.putMessage(request);
-            response = bus.getMessage();
-
-            if (!responseType.isInstance(response))
-                System.err.printf("Sent RPC %s; Got invalid response %s%n", request, response);
-        } while(!responseType.isInstance(response));
-
-        return responseType.cast(response);
+        return bus.rpc(HeatStatusQuery.INSTANCE, HeatStatus.class);
     }
 
     /**
@@ -449,11 +426,11 @@ public class PoolController {
      * @throws IOException if we can't communicate with the pool controller
      */
     public void synchronizeClock() throws IOException {
-        rpc(new ClockChangeRequest(LocalDateTime.now()), StateChangeResponse.class);
+        bus.rpc(new ClockChangeRequest(LocalDateTime.now()), StateChangeResponse.class);
 
         executor.scheduleAtFixedRate(() -> {
             try {
-                rpc(new ClockChangeRequest(LocalDateTime.now()), StateChangeResponse.class);
+                bus.rpc(new ClockChangeRequest(LocalDateTime.now()), StateChangeResponse.class);
             } catch (Exception e) {
                 System.err.println("Could not synchronize clocks: " + e);
             }
