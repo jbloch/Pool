@@ -312,8 +312,10 @@ public class PoolController {
      * @throws IllegalArgumentException if feature is HEATER (whose state can't be directly set)
      * @throws NullPointerException if feature or state is null
      * @throws IOException if we can't communicate with the pool controller
+     * @throws InterruptedException if the calling thread is interrupted while waiting
      */
-    public void setFeatureState(Feature feature, PowerState state) throws IOException {
+    public void setFeatureState(Feature feature, PowerState state)
+            throws IOException, InterruptedException {
         if (feature == Feature.HEATER)
             throw new IllegalArgumentException("HEATER power state cannot be set directly.");
 
@@ -332,8 +334,10 @@ public class PoolController {
      *
      * @throws NullPointerException if feature or state is null
      * @throws IOException if IO exception encountered when trying to write to the Pentair bus
+     * @throws InterruptedException if the calling thread is interrupted while waiting
      */
-    public void setBodyState(Body body, PowerState state) throws IOException {
+    public void setBodyState(Body body, PowerState state)
+            throws IOException, InterruptedException {
         // Leaving jets (virtual circuit with high pump speed) on leaves pump on even if pool & spa are off
         if (state == PowerState.OFF && activeFeatures.contains(Feature.JETS))
             setFeatureState(Feature.JETS, PowerState.OFF);
@@ -348,7 +352,8 @@ public class PoolController {
     /**
      * Sets the specified Pentair bus circuit to the specified state.
      */
-    private void setCircuitState(Circuit circuit, CircuitPowerState state) throws IOException {
+    private void setCircuitState(Circuit circuit, CircuitPowerState state)
+            throws IOException, InterruptedException {
         bus.rpc(new CircuitStateChangeRequest(circuit, state));
     }
 
@@ -357,8 +362,9 @@ public class PoolController {
      *
      * @throws NullPointerException if body is null
      * @throws IOException  if we can't communicate with the pool controller
+     * @throws InterruptedException if the calling thread is interrupted while waiting
      */
-    public void setSeekTemp(Body body, int seekTemp) throws NullPointerException, IOException {
+    public void setSeekTemp(Body body, int seekTemp) throws IOException, InterruptedException {
         HeatStatus heatStatus = refreshHeatStatus();
         int poolSeekTemp = heatStatus.poolSeekTemp;
         int spaSeekTemp = heatStatus.spaSeekTemp;
@@ -377,8 +383,10 @@ public class PoolController {
      *
      * @throws NullPointerException if body or heat source is null
      * @throws IOException if we can't communicate with the pool controller
+     * @throws InterruptedException if the calling thread is interrupted while waiting
      */
-    public void setHeatSource(Body body, HeatSource source) throws IOException {
+    public void setHeatSource(Body body, HeatSource source)
+            throws IOException, InterruptedException {
         HeatStatus heatStatus = refreshHeatStatus();
         PentairBus.HeatSource poolHeatSource = heatStatus.poolHeatSource;
         PentairBus.HeatSource spaHeatSource = heatStatus.spaHeatSource;
@@ -400,9 +408,11 @@ public class PoolController {
      *
      * @throws NullPointerException if feature or state is null
      * @throws IOException if we can't communicate with the pool controller
+     * @throws InterruptedException if the calling thread is interrupted while waiting
      */
     private void setHeatConfiguration(int poolSeekTemp, int spaSeekTemp,
-            PentairBus.HeatSource poolSource, PentairBus.HeatSource spaSource) throws IOException {
+            PentairBus.HeatSource poolSource, PentairBus.HeatSource spaSource)
+            throws IOException, InterruptedException {
         bus.rpc(new HeatConfigurationChangeRequest(poolSeekTemp, spaSeekTemp, poolSource, spaSource));
 
         // Attempt to propagate change to message processing thread to generate prompt status updates
@@ -413,8 +423,9 @@ public class PoolController {
      * Requests a heat status message from the controller and returns the resulting heat status.
      *
      * @throws IOException if we can't communicate with the pool controller
+     * @throws InterruptedException if the calling thread is interrupted while waiting
      */
-    private HeatStatus refreshHeatStatus() throws IOException {
+    private HeatStatus refreshHeatStatus() throws IOException, InterruptedException {
         return bus.rpc(HeatStatusQuery.INSTANCE);
     }
 
@@ -424,8 +435,9 @@ public class PoolController {
      * (and adapt to daylight savings time).
      *
      * @throws IOException if we can't communicate with the pool controller
+     * @throws InterruptedException if the calling thread is interrupted while waiting
      */
-    public void synchronizeClock() throws IOException {
+    public void synchronizeClock() throws IOException, InterruptedException {
         bus.rpc(new ClockChangeRequest(LocalDateTime.now()));
 
         executor.scheduleAtFixedRate(() -> {
