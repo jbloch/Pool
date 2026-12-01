@@ -1,5 +1,6 @@
 package us.bloch.pool;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -7,6 +8,7 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import us.bloch.pool.hardware.*;
 import us.bloch.pool.hardware.PentairBus.Circuit;
@@ -22,9 +24,15 @@ import us.bloch.pool.hardware.PentairBus.CircuitPowerState;
  *
  * @author Josh Bloch
  */
-public class PoolController {
+public class PoolController implements Closeable {
     /** The Pentair bus encapsulated by this pool controller. */
     private final PentairBus bus;
+
+    /** Daemon thread monitoring the bus for incoming messages and generating status events. */
+    private final Thread busMonitor;
+
+    /** Whether this pool controller has been closed. */
+    private final AtomicBoolean closed = new AtomicBoolean();
 
     /** Number of seconds we attempt to get a message from bus before we declare pool unreachable */
     private static final long REACHABILITY_TIMEOUT = 10;
@@ -69,47 +77,61 @@ public class PoolController {
      */
     public PoolController(String portName) throws IOException {
         bus = new PentairBus(portName);
-        Thread busMonitor = new Thread(() -> {
+        busMonitor = new Thread(() -> {
+            if (closed.get())
+                return;
             try (PentairBus.Subscription messages = bus.subscribe()) {
-                while(true) {
+                while (!closed.get()) {
                     try {
                         Message message = messages.queue().poll(REACHABILITY_TIMEOUT, TimeUnit.SECONDS);
-                        if (message == null)
-                            processUnreachability();
-                        else
-                            processMessage(message);
+                        if (closed.get())
+                            break;
+                        processMessage(message);
                     } catch (InterruptedException e) {
-                        System.err.println(
-                                "PoolController bus monitor ignoring unexpected thread interrupt");
+                        if (!closed.get())
+                            System.err.println("PoolController bus monitor ignoring unexpected thread interrupt");
                     }
                 }
+            } catch (IllegalStateException e) {
+                if (!closed.get())
+                    throw e;
             }
         }, "us.bloch.pool.PoolController message bus monitor");
-        busMonitor.setDaemon(true); // TODO: STPE isn't daemon, so this doesn't work anymore (???)
+        busMonitor.setDaemon(true);
         busMonitor.start();
     }
 
     /**
-     * Takes appropriate action when the bus monitor discovers that the pool controller is
-     * unreachable. This consists of generating an appropriate UnreachablePoolStatus event unless
-     * one has already been issued (we never issue two consecutive UnreachablePoolStatus events).
+     * Closes this {@code PoolController}, stopping its background threads and closing the
+     * underlying {@link PentairBus}. Calling this method on an already closed controller has no
+     * effect.
+     *
+     * @throws IOException if an I/O error occurs while closing the underlying bus
      */
-    private void processUnreachability() {
-        if (latestStatus instanceof UnreachablePoolStatus) // Last event was an unreachability event
+    @Override public void close() throws IOException {
+        if (!closed.compareAndSet(false, true))
             return;
 
-        if (latestStatus == null) // We've never contacted the pool monitor
-            generateEvent(new UnreachablePoolStatus());
-        else // We were running along just fine, and the pool controller vanished
-            generateEvent(new UnreachablePoolStatus(LocalDateTime.now().minusSeconds(REACHABILITY_TIMEOUT)));
+        subscriptions.clear();
+        synchronized (latestStatusLock) {
+            latestStatusLock.notifyAll();
+        }
+        busMonitor.interrupt();
+        executor.shutdownNow();
+        bus.close();
     }
 
     /** Executor used to schedule clock synchronization events and such. */
-    final ScheduledExecutorService executor = Executors.newScheduledThreadPool(1);
+    private final ScheduledExecutorService executor = Executors.newScheduledThreadPool(1, r -> {
+        Thread t = new Thread(r, "us.bloch.pool.PoolController clock synchronizer");
+        t.setDaemon(true);
+        return t;
+    });
 
     /**
      * Processes the given message which was received on the Pentair bus. If the message
      * represents a nontrivial state change, generates an appropriate pool status update event.
+     * If the message is null, the Pentair bus is unreachable, and we act accordingly.
      */
     private void processMessage(Message msg) {
         boolean statusChanged = false;
@@ -121,6 +143,13 @@ public class PoolController {
             attemptToSendMessage(PumpStatusRequest.INSTANCE);// Daisy-chain reqs to avoid collisions
         } else if (msg instanceof PumpStatus) {
             statusChanged = processPumpStatusUpdate((PumpStatus) msg);
+        } else if (msg == null) { // Handle unreachable pool controller
+            if (latestStatus instanceof UnreachablePoolStatus) // Last event was an unreachability event
+                return; // We never issue two unreachability events in sequence
+            if (latestStatus == null) // We've never heard from the pool controller before
+                generateEvent(new UnreachablePoolStatus());
+            else // We were running along just fine, and the pool controller just became unreachable
+                generateEvent(new UnreachablePoolStatus(LocalDateTime.now().minusSeconds(REACHABILITY_TIMEOUT)));
         }
 
         // If msg indicated a status change, and we've received initial system and heat status...
@@ -208,12 +237,18 @@ public class PoolController {
      * is called before a status has come in, it waits until one has. Typically, this will be less
      * than three seconds. If the pool controller hardware is broken or missing, it could take up
      * to ten seconds.
+     *
+     * @throws IllegalStateException if this controller has been closed
      */
     public PoolStatus status() {
+        if (closed.get())
+            throw new IllegalStateException("PoolController is closed");
         PoolStatus result = latestStatus;
         if (result == null) {
             synchronized (latestStatusLock) {
                 while ((result = latestStatus) == null) {
+                    if (closed.get())
+                        throw new IllegalStateException("PoolController is closed");
                     try {
                         latestStatusLock.wait();
                     } catch (InterruptedException ignored) {
@@ -232,8 +267,12 @@ public class PoolController {
      * <p>Note that {@code Subscription} implements {@code AutoCloseable}. It is your
      * responsibility to close the subscription when you're done with it. Failure to do so will
      * consume CPU time and memory.
+     *
+     * @throws IllegalStateException if this controller has been closed
      */
     public Subscription subscribe() {
+        if (closed.get())
+            throw new IllegalStateException("PoolController is closed");
         return new Subscription();
     }
 
@@ -247,6 +286,10 @@ public class PoolController {
 
         private Subscription() {
             subscriptions.add(this);
+            if (closed.get()) {
+                subscriptions.remove(this);
+                throw new IllegalStateException("PoolController is closed");
+            }
         }
 
         /**
@@ -296,7 +339,8 @@ public class PoolController {
         try {
             bus.putMessage(msg);
         } catch (Exception e) {
-            System.err.printf("Error %s occurred when attempting to send message: %s%n", e, msg);
+            if (!closed.get())
+                System.err.printf("Error %s occurred when attempting to send message: %s%n", e, msg);
         }
     }
 
@@ -440,13 +484,20 @@ public class PoolController {
     public void synchronizeClock() throws IOException, InterruptedException {
         bus.rpc(new ClockChangeRequest(LocalDateTime.now()));
 
-        executor.scheduleAtFixedRate(() -> {
-            try {
-                bus.rpc(new ClockChangeRequest(LocalDateTime.now()));
-            } catch (Exception e) {
-                System.err.println("Could not synchronize clocks: " + e);
-            }
-        }, 1, 1, TimeUnit.HOURS);
+        try {
+            executor.scheduleAtFixedRate(() -> {
+                try {
+                    bus.rpc(new ClockChangeRequest(LocalDateTime.now()));
+                } catch (Exception e) {
+                    if (!closed.get())
+                        System.err.println("Could not synchronize clocks: " + e);
+                }
+            }, 1, 1, TimeUnit.HOURS);
+        } catch (RejectedExecutionException e) {
+            if (closed.get())
+                throw new IOException("PoolController is closed", e);
+            throw e;
+        }
     }
 
     // Utility methods
