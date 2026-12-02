@@ -124,10 +124,10 @@ public class PoolController implements Closeable {
     }
 
     /** Minimum time between automatic clock synchronization attempts, in nanoseconds. */
-    private static final long CLOCK_SYNC_COOLDOWN_NANOS = TimeUnit.SECONDS.toNanos(10);
+    private static final long MIN_CLOCK_SYNC_INTERVAL = TimeUnit.SECONDS.toNanos(10);
 
     /** Timestamp (from {@link System#nanoTime()}) of the last clock synchronization attempt. */
-    private long lastClockSyncNanos = System.nanoTime() - CLOCK_SYNC_COOLDOWN_NANOS;
+    private long lastClockSyncNanos = System.nanoTime() - MIN_CLOCK_SYNC_INTERVAL;
 
     /**
      * Processes the given message which was received on the Pentair bus. If the message
@@ -176,10 +176,10 @@ public class PoolController implements Closeable {
 
     /**
      * Returns true if the controller's clock differs from local time by more than one minute and
-     * the cooldown since the last synchronization attempt has elapsed.
+     * minimum period since the last synchronization attempt has elapsed.
      */
     private boolean needsClockSync() {
-        if (System.nanoTime() - lastClockSyncNanos < CLOCK_SYNC_COOLDOWN_NANOS)
+        if (System.nanoTime() - lastClockSyncNanos < MIN_CLOCK_SYNC_INTERVAL)
             return false;
 
         LocalTime now = LocalTime.now();
