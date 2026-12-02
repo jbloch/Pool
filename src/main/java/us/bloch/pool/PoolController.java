@@ -20,6 +20,9 @@ import us.bloch.pool.hardware.PentairBus.CircuitPowerState;
  * system includes a spa, a pump, a gas heater, a solar heater, and a light. This class is not
  * currently extensible: adding equipment to the system would require that the class be modified.
  *
+ * <p>Instances of this class automatically keep the pool controller's clock synchronized with
+ * local time (including daylight saving time transitions).
+ *
  * <p>This class is thread-safe.
  *
  * @author Josh Bloch
@@ -102,7 +105,7 @@ public class PoolController implements Closeable {
     }
 
     /**
-     * Closes this {@code PoolController}, stopping its background threads and closing the
+     * Closes this {@code PoolController}, stopping its background thread and closing the
      * underlying {@link PentairBus}. Calling this method on an already closed controller has no
      * effect.
      *
@@ -117,16 +120,14 @@ public class PoolController implements Closeable {
             latestStatusLock.notifyAll();
         }
         busMonitor.interrupt();
-        executor.shutdownNow();
         bus.close();
     }
 
-    /** Executor used to schedule clock synchronization events and such. */
-    private final ScheduledExecutorService executor = Executors.newScheduledThreadPool(1, r -> {
-        Thread t = new Thread(r, "us.bloch.pool.PoolController clock synchronizer");
-        t.setDaemon(true);
-        return t;
-    });
+    /** Minimum time between automatic clock synchronization attempts, in nanoseconds. */
+    private static final long CLOCK_SYNC_COOLDOWN_NANOS = TimeUnit.SECONDS.toNanos(10);
+
+    /** Timestamp (from {@link System#nanoTime()}) of the last clock synchronization attempt. */
+    private long lastClockSyncNanos = System.nanoTime() - CLOCK_SYNC_COOLDOWN_NANOS;
 
     /**
      * Processes the given message which was received on the Pentair bus. If the message
@@ -137,7 +138,14 @@ public class PoolController implements Closeable {
         boolean statusChanged = false;
         if (msg instanceof SystemStatus) {
             statusChanged = processSystemStatusUpdate((SystemStatus) msg);
-            attemptToSendMessage(HeatStatusQuery.INSTANCE);  // Daisy-chain reqs to avoid collisions
+            // Daisy-chain requests to avoid collisions; clock sync occasionally stands in for HeatStatusQuery
+            if (poolHeatSource != null && needsClockSync()) {
+                lastClockSyncNanos = System.nanoTime();
+                // Round to nearest minute since ClockChangeRequest carries only hours and minutes
+                attemptToSendMessage(new ClockChangeRequest(LocalDateTime.now().plusSeconds(30)));
+            } else {
+                attemptToSendMessage(HeatStatusQuery.INSTANCE);
+            }
         } else if (msg instanceof HeatStatus) {
             statusChanged = processHeatStatusUpdate((HeatStatus) msg);
             attemptToSendMessage(PumpStatusRequest.INSTANCE);// Daisy-chain reqs to avoid collisions
@@ -164,6 +172,21 @@ public class PoolController implements Closeable {
                         poolSeekTemp, spaSeekTemp, poolHeatSource, spaHeatSource));
             }
         }
+    }
+
+    /**
+     * Returns true if the controller's clock differs from local time by more than one minute and
+     * the cooldown since the last synchronization attempt has elapsed.
+     */
+    private boolean needsClockSync() {
+        if (System.nanoTime() - lastClockSyncNanos < CLOCK_SYNC_COOLDOWN_NANOS)
+            return false;
+
+        LocalTime now = LocalTime.now();
+        int ctrlMinutes = time.getHour() * 60 + time.getMinute();
+        int nowMinutes = now.getHour() * 60 + now.getMinute();
+        int diff = Math.abs(ctrlMinutes - nowMinutes);
+        return Math.min(diff, 24 * 60 - diff) > 1;
     }
 
     /**
@@ -471,33 +494,6 @@ public class PoolController implements Closeable {
      */
     private HeatStatus refreshHeatStatus() throws IOException, InterruptedException {
         return bus.rpc(HeatStatusQuery.INSTANCE);
-    }
-
-    /**
-     * Sets the pool controller's real-time clock to the current time (as returned by
-     * {@link LocalDateTime#now()}), and resynchronizes periodically to maintain synchronization
-     * (and adapt to daylight savings time).
-     *
-     * @throws IOException if we can't communicate with the pool controller
-     * @throws InterruptedException if the calling thread is interrupted while waiting
-     */
-    public void synchronizeClock() throws IOException, InterruptedException {
-        bus.rpc(new ClockChangeRequest(LocalDateTime.now()));
-
-        try {
-            executor.scheduleAtFixedRate(() -> {
-                try {
-                    bus.rpc(new ClockChangeRequest(LocalDateTime.now()));
-                } catch (Exception e) {
-                    if (!closed.get())
-                        System.err.println("Could not synchronize clocks: " + e);
-                }
-            }, 1, 1, TimeUnit.HOURS);
-        } catch (RejectedExecutionException e) {
-            if (closed.get())
-                throw new IOException("PoolController is closed", e);
-            throw e;
-        }
     }
 
     // Utility methods
