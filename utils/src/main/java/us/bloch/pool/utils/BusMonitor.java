@@ -1,0 +1,27 @@
+package us.bloch.pool.utils;
+
+import us.bloch.pool.hardware.Message;
+import us.bloch.pool.hardware.PentairBus;
+
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
+
+/**
+ * Utility to monitor raw messages on a {@link PentairBus}.
+ * Pass a port name (e.g., {@code COM3}), or omit it if only one serial port is present.
+ */
+public class BusMonitor {
+    private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm:ss.SSS");
+
+    public static void main(String[] args) throws Exception {
+        String portName = SerialPorts.resolvePortName(args, "BusMonitor");
+        System.out.println("Monitoring PentairBus on " + portName + "...");
+        try (PentairBus bus = new PentairBus(portName);
+             PentairBus.Subscription sub = bus.subscribe()) {
+            while (true) {
+                Message msg = sub.queue().take();
+                System.out.printf("[%s] %-30s %s%n", LocalTime.now().format(TIME_FMT), msg.getClass().getSimpleName(), msg);
+            }
+        }
+    }
+}
