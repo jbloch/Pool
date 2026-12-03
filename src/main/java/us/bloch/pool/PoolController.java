@@ -71,6 +71,9 @@ public class PoolController implements Closeable {
      */
     private final List<Subscription> subscriptions = new CopyOnWriteArrayList<>();
 
+    /** Daemon threads delivering status updates to listeners registered via {@link #addStatusListener}. */
+    private final Set<Thread> listenerThreads = ConcurrentHashMap.newKeySet();
+
     /**
      * Creates a {@code PoolController} for the pool system whose bus is on the named serial port.
      *
@@ -109,9 +112,9 @@ public class PoolController implements Closeable {
     }
 
     /**
-     * Closes this {@code PoolController}, stopping its background thread and closing the
-     * underlying {@link PentairBus}. Calling this method on an already closed controller has no
-     * effect.
+     * Closes this {@code PoolController}, stopping its background threads (including any status
+     * listener threads) and closing the underlying {@link PentairBus}. Calling this method on an
+     * already closed controller has no effect.
      *
      * @throws IOException if an I/O error occurs while closing the underlying bus
      */
@@ -124,6 +127,8 @@ public class PoolController implements Closeable {
             latestStatusLock.notifyAll();
         }
         busMonitor.interrupt();
+        for (Thread thread : listenerThreads)
+            thread.interrupt();
         bus.close();
     }
 
@@ -222,7 +227,7 @@ public class PoolController implements Closeable {
                 || activeBody != null && (!activeFeatures.equals(oldActiveFeatures));
     }
 
-    //** Processes the given pump status update. Returns true if it represents a state change. */
+    /** Processes the given pump status update. Returns true if it represents a state change. */
     private boolean processPumpStatusUpdate(PumpStatus statusUpdate) {
         int oldPumpSpeedInRpm = pumpSpeedInRpm;
         int oldPumpPowerInWatts = pumpPowerInWatts;
@@ -230,7 +235,8 @@ public class PoolController implements Closeable {
         pumpSpeedInRpm = statusUpdate.speedInRpm;
         pumpPowerInWatts = statusUpdate.powerInWatts;
 
-        return pumpSpeedInRpm != oldPumpSpeedInRpm || pumpPowerInWatts != oldPumpPowerInWatts;
+        return activeBody != null
+                && (pumpSpeedInRpm != oldPumpSpeedInRpm || pumpPowerInWatts != oldPumpPowerInWatts);
     }
 
     //** Processes the given heat status update. Returns true if it represents a state change. */
@@ -278,15 +284,22 @@ public class PoolController implements Closeable {
             throw new IllegalStateException("PoolController is closed");
         PoolStatus result = latestStatus;
         if (result == null) {
-            synchronized (latestStatusLock) {
-                while ((result = latestStatus) == null) {
-                    if (closed.get())
-                        throw new IllegalStateException("PoolController is closed");
-                    try {
-                        latestStatusLock.wait();
-                    } catch (InterruptedException ignored) {
+            boolean interrupted = false;
+            try {
+                synchronized (latestStatusLock) {
+                    while ((result = latestStatus) == null) {
+                        if (closed.get())
+                            throw new IllegalStateException("PoolController is closed");
+                        try {
+                            latestStatusLock.wait();
+                        } catch (InterruptedException ignored) {
+                            interrupted = true;
+                        }
                     }
                 }
+            } finally {
+                if (interrupted)
+                    Thread.currentThread().interrupt();
             }
         }
         return result;
@@ -344,22 +357,37 @@ public class PoolController implements Closeable {
 
     /**
      * Convenience method to deliver pool status updates via a listener. A call to this method
-     * starts a dedicated thread to deliver updates to the given listener.
+     * starts a dedicated daemon thread to deliver updates to the given listener. When this
+     * {@code PoolController} is closed, the thread is interrupted and terminates cleanly.
      *
-     * <p>todo Harden this (i.e., provide a method to remove the listener and let the thread die) or eliminate it.
+     * @param listener the listener to receive pool status updates
+     * @throws NullPointerException if {@code listener} is null
+     * @throws IllegalStateException if this controller has been closed
      */
     public void addStatusListener(StatusListener listener) {
-        new Thread(() -> {
-            try (Subscription updates = subscribe()) {
-                while(true) {
-                    try {
-                        listener.statusChange(updates.updateQueue.take());
-                    } catch (InterruptedException e) {
-                        throw new AssertionError(e);
-                    }
+        Objects.requireNonNull(listener, "Listener must not be null.");
+        Subscription updates = subscribe();
+        Thread thread = new Thread(() -> {
+            try (updates) {
+                while (!closed.get()) {
+                    listener.statusChange(updates.updateQueue.take());
                 }
+            } catch (InterruptedException ignored) {
+                // Controller closed or thread interrupted; exit cleanly
+            } finally {
+                listenerThreads.remove(Thread.currentThread());
             }
-        }).start();
+        }, "us.bloch.pool.PoolController status listener");
+        thread.setDaemon(true);
+        listenerThreads.add(thread);
+        if (closed.get()) {
+            updates.close();
+            listenerThreads.remove(thread);
+            throw new IllegalStateException("PoolController is closed");
+        }
+        thread.start();
+        if (closed.get())
+            thread.interrupt();
     }
 
     /** Status update listener for use with {@link #addStatusListener(StatusListener)} method. */

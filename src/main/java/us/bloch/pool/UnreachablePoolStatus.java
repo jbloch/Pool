@@ -8,7 +8,7 @@ import java.util.Optional;
  * The status of an unreachable pool, i.e., one with which we are unable to communicate.
  * Typically you will get this status if a power failure has shut down the pool system.
  */
-public class UnreachablePoolStatus extends PoolStatus {
+public final class UnreachablePoolStatus extends PoolStatus {
     /** The time of last contact, or no value if we've never contacted the controller hardware. */
     @SuppressWarnings("OptionalUsedAsFieldOrParameterType")
     final Optional<LocalDateTime> lastContact;
@@ -20,7 +20,7 @@ public class UnreachablePoolStatus extends PoolStatus {
      *
      * @throws NullPointerException if lastContact is null.
      */
-    public UnreachablePoolStatus(LocalDateTime lastContact) {
+    UnreachablePoolStatus(LocalDateTime lastContact) {
         this.lastContact = Optional.of(Objects.requireNonNull(lastContact));
     }
 
@@ -28,7 +28,7 @@ public class UnreachablePoolStatus extends PoolStatus {
      * Creates an {@code UnreachablePoolStatus} instance indicating that we have never been able
      * to contact the pool controller hardware.
      */
-    public UnreachablePoolStatus() {
+    UnreachablePoolStatus() {
         this.lastContact = Optional.empty();
     }
 

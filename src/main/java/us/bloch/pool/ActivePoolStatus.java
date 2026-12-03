@@ -7,13 +7,13 @@ import java.util.Set;
 /**
  * The status of an "active" pool, i.e., one whose water is currently circulating.
  */
-public class ActivePoolStatus extends ReachablePoolStatus {
+public final class ActivePoolStatus extends ReachablePoolStatus {
     private final Body activeBody;
     private final int waterTemp;
     private final int pumpSpeed;
     private final int pumpPower;
 
-    public ActivePoolStatus(LocalTime time, Set<Feature> activeFeatures, Body activeBody,
+    ActivePoolStatus(LocalTime time, Set<Feature> activeFeatures, Body activeBody,
             int airTemp, int waterTemp, int pumpSpeed, int pumpPower, int poolSeekTemp,
             int spaSeekTemp, HeatSource poolHeatSrc, HeatSource spaHeatSrc) {
         super(time, activeFeatures, airTemp, poolSeekTemp, spaSeekTemp, poolHeatSrc, spaHeatSrc);

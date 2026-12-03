@@ -6,8 +6,8 @@ import java.util.Set;
 /**
  * The status of an "inactive" pool, i.e., one whose water is not currently circulating.
  */
-public class InactivePoolStatus extends ReachablePoolStatus {
-    public InactivePoolStatus(LocalTime time, Set<Feature> activeFeatures, int airTemp,
+public final class InactivePoolStatus extends ReachablePoolStatus {
+    InactivePoolStatus(LocalTime time, Set<Feature> activeFeatures, int airTemp,
             int poolSeekTemp, int spaSeekTemp, HeatSource poolHeatSrc, HeatSource spaHeatSrc) {
         super(time, activeFeatures, airTemp, poolSeekTemp, spaSeekTemp, poolHeatSrc, spaHeatSrc);
     }

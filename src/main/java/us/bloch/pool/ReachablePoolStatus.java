@@ -11,7 +11,8 @@ import java.util.Set;
  * The status of a pool system whose controller is reachable. This abstract class contains the
  * members shared between {@link ActivePoolStatus} and {@link InactivePoolStatus}.
  */
-abstract class ReachablePoolStatus extends PoolStatus {
+public abstract sealed class ReachablePoolStatus extends PoolStatus
+        permits ActivePoolStatus, InactivePoolStatus {
     final LocalTime time;
     final int airTemp;
     final Set<Feature> activeFeatures;
@@ -36,7 +37,7 @@ abstract class ReachablePoolStatus extends PoolStatus {
         this.spaHeatSource = spaHeatSource;
     }
 
-    /** Returns the temperature of the air surrounding the pool. */
+    /** Returns the time reported by the pool controller. */
     public LocalTime time() {
         return this.time;
     }
