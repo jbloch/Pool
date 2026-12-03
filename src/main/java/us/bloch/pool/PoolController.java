@@ -6,6 +6,7 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -36,6 +37,9 @@ public class PoolController implements Closeable {
 
     /** Whether this pool controller has been closed. */
     private final AtomicBoolean closed = new AtomicBoolean();
+
+    /** Fair binary semaphore serializing read-modify-write updates to heat configuration. */
+    private final Semaphore heatConfigPermit = new Semaphore(1, true);
 
     /** Number of seconds we attempt to get a message from bus before we declare pool unreachable */
     private static final long REACHABILITY_TIMEOUT = 10;
@@ -152,16 +156,19 @@ public class PoolController implements Closeable {
         } else if (msg instanceof PumpStatus) {
             statusChanged = processPumpStatusUpdate((PumpStatus) msg);
         } else if (msg == null) { // Handle unreachable pool controller
-            if (latestStatus instanceof UnreachablePoolStatus) // Last event was an unreachability event
-                return; // We never issue two unreachability events in sequence
-            if (latestStatus == null) // We've never heard from the pool controller before
-                generateEvent(new UnreachablePoolStatus());
-            else // We were running along just fine, and the pool controller just became unreachable
-                generateEvent(new UnreachablePoolStatus(LocalDateTime.now().minusSeconds(REACHABILITY_TIMEOUT)));
+            if (!(latestStatus instanceof UnreachablePoolStatus)) { // Never issue two in sequence
+                if (latestStatus == null) // We've never heard from the pool controller before
+                    generateEvent(new UnreachablePoolStatus());
+                else // We were running along just fine, and the pool controller just became unreachable
+                    generateEvent(new UnreachablePoolStatus(
+                            LocalDateTime.now().minusSeconds(REACHABILITY_TIMEOUT)));
+            }
+            return;
         }
 
-        // If msg indicated a status change, and we've received initial system and heat status...
-        if (statusChanged && (activeFeatures != null) && (poolHeatSource != null)) {
+        // If msg indicated a status change (or recovery from unreachability), and we've received initial system and heat status...
+        if ((statusChanged || (msg instanceof SystemStatus && latestStatus instanceof UnreachablePoolStatus))
+                && (activeFeatures != null) && (poolHeatSource != null)) {
             // ...generate an appropriate status change event
             if (activeBody == null) {
                 generateEvent(new InactivePoolStatus(time, activeFeatures, airTemp,
@@ -205,6 +212,9 @@ public class PoolController implements Closeable {
         activeBody = statusUpdate.enabledCircuits.contains(Circuit.SPA) ? Body.SPA
                 : (statusUpdate.enabledCircuits.contains(Circuit.POOL) ? Body.POOL : null);
         activeFeatures = features(statusUpdate.enabledCircuits, statusUpdate.heaterOn);
+
+        if (oldActiveFeatures == null)
+            return true;
 
         // todo This looks awfully complicate. Do we need the activeBody check and final disjunct?
         return airTemp != oldAirTemp || activeBody != oldActiveBody  || waterTemp != oldWaterTemp
@@ -383,10 +393,14 @@ public class PoolController implements Closeable {
      */
     public void setFeatureState(Feature feature, PowerState state)
             throws IOException, InterruptedException {
+        Objects.requireNonNull(feature, "Feature must not be null.");
+        Objects.requireNonNull(state, "State must not be null.");
         if (feature == Feature.HEATER)
             throw new IllegalArgumentException("HEATER power state cannot be set directly.");
 
-        if (feature == Feature.JETS && state == PowerState.ON && activeBody == null)
+        PoolStatus currentStatus = latestStatus;
+        if (feature == Feature.JETS && state == PowerState.ON
+                && (currentStatus == null || currentStatus instanceof InactivePoolStatus))
             return;
 
         setCircuitState(feature.circuit, state.circuitState);
@@ -399,14 +413,19 @@ public class PoolController implements Closeable {
      * caller turns on the pool, this method will also turn off the spa, ensuring that the pool
      * will actually be turned on.
      *
-     * @throws NullPointerException if feature or state is null
+     * @throws NullPointerException if body or state is null
      * @throws IOException if IO exception encountered when trying to write to the Pentair bus
      * @throws InterruptedException if the calling thread is interrupted while waiting
      */
     public void setBodyState(Body body, PowerState state)
             throws IOException, InterruptedException {
+        Objects.requireNonNull(body, "Body must not be null.");
+        Objects.requireNonNull(state, "State must not be null.");
+
         // Leaving jets (virtual circuit with high pump speed) on leaves pump on even if pool & spa are off
-        if (state == PowerState.OFF && activeFeatures.contains(Feature.JETS))
+        if (state == PowerState.OFF
+                && latestStatus instanceof ReachablePoolStatus s
+                && s.activeFeatures().contains(Feature.JETS))
             setFeatureState(Feature.JETS, PowerState.OFF);
 
         setCircuitState(body.circuit, state.circuitState);
@@ -428,21 +447,31 @@ public class PoolController implements Closeable {
      * Sets the specified body's seek temperature to the specified temperature.
      *
      * @throws NullPointerException if body is null
+     * @throws IllegalArgumentException if seekTemp is less than 0 or greater than 127
      * @throws IOException  if we can't communicate with the pool controller
      * @throws InterruptedException if the calling thread is interrupted while waiting
      */
     public void setSeekTemp(Body body, int seekTemp) throws IOException, InterruptedException {
-        HeatStatus heatStatus = refreshHeatStatus();
-        int poolSeekTemp = heatStatus.poolSeekTemp;
-        int spaSeekTemp = heatStatus.spaSeekTemp;
+        Objects.requireNonNull(body, "Body must not be null.");
+        if (seekTemp < 0 || seekTemp > 127)
+            throw new IllegalArgumentException("Seek temperature out of range: " + seekTemp);
 
-        switch (body) {
-            case POOL -> poolSeekTemp = seekTemp;
-            case SPA  -> spaSeekTemp  = seekTemp;
+        heatConfigPermit.acquire();
+        try {
+            HeatStatus heatStatus = refreshHeatStatus();
+            int poolSeekTemp = heatStatus.poolSeekTemp;
+            int spaSeekTemp = heatStatus.spaSeekTemp;
+
+            switch (body) {
+                case POOL -> poolSeekTemp = seekTemp;
+                case SPA  -> spaSeekTemp  = seekTemp;
+            }
+
+            setHeatConfiguration(poolSeekTemp, spaSeekTemp,
+                    heatStatus.poolHeatSource, heatStatus.spaHeatSource);
+        } finally {
+            heatConfigPermit.release();
         }
-
-        setHeatConfiguration(poolSeekTemp, spaSeekTemp,
-                heatStatus.poolHeatSource, heatStatus.spaHeatSource);
     }
 
     /**
@@ -454,17 +483,25 @@ public class PoolController implements Closeable {
      */
     public void setHeatSource(Body body, HeatSource source)
             throws IOException, InterruptedException {
-        HeatStatus heatStatus = refreshHeatStatus();
-        PentairBus.HeatSource poolHeatSource = heatStatus.poolHeatSource;
-        PentairBus.HeatSource spaHeatSource = heatStatus.spaHeatSource;
+        Objects.requireNonNull(body, "Body must not be null.");
+        Objects.requireNonNull(source, "Heat source must not be null.");
 
-        switch (body) {
-            case POOL -> poolHeatSource = source.heatSource;
-            case SPA ->  spaHeatSource  = source.heatSource;
+        heatConfigPermit.acquire();
+        try {
+            HeatStatus heatStatus = refreshHeatStatus();
+            PentairBus.HeatSource poolHeatSource = heatStatus.poolHeatSource;
+            PentairBus.HeatSource spaHeatSource = heatStatus.spaHeatSource;
+
+            switch (body) {
+                case POOL -> poolHeatSource = source.heatSource;
+                case SPA  -> spaHeatSource  = source.heatSource;
+            }
+
+            setHeatConfiguration(heatStatus.poolSeekTemp, heatStatus.spaSeekTemp,
+                    poolHeatSource, spaHeatSource);
+        } finally {
+            heatConfigPermit.release();
         }
-
-        setHeatConfiguration(heatStatus.poolSeekTemp, heatStatus.spaSeekTemp,
-                poolHeatSource, spaHeatSource);
     }
 
     /**

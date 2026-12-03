@@ -2,6 +2,8 @@ package us.bloch.pool;
 
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Collections;
+import java.util.EnumSet;
 import java.util.Objects;
 import java.util.Set;
 
@@ -23,9 +25,11 @@ abstract class ReachablePoolStatus extends PoolStatus {
 
     ReachablePoolStatus(LocalTime time, Set<Feature> activeFeatures, int airTemp, int poolSeekTemp,
             int spaSeekTemp, HeatSource poolHeatSource, HeatSource spaHeatSource) {
+        Objects.requireNonNull(activeFeatures);
         this.time = time;
         this.airTemp = airTemp;
-        this.activeFeatures = Objects.requireNonNull(activeFeatures);
+        this.activeFeatures = Collections.unmodifiableSet(
+                activeFeatures.isEmpty() ? EnumSet.noneOf(Feature.class) : EnumSet.copyOf(activeFeatures));
         this.poolSeekTemp = poolSeekTemp;
         this.spaSeekTemp = spaSeekTemp;
         this.poolHeatSource = poolHeatSource;
