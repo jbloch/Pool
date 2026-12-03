@@ -2,7 +2,7 @@ plugins {
     id("java-library")
 }
 
-group = "us.Bloch"
+group = "us.bloch"
 version = "1.0-SNAPSHOT"
 
 repositories {
