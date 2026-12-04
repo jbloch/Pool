@@ -18,8 +18,9 @@ import us.bloch.pool.hardware.PentairBus.CircuitPowerState;
 /**
  * A programmatic interface to a swimming pool system. This class was designed to work atop the
  * {@link PentairBus} class, but could theoretically be ported to other systems. The pool
- * system includes a spa, a pump, a gas heater, a solar heater, and a light. This class is not
- * currently extensible: adding equipment to the system would require that the class be modified.
+ * system includes a spa, a pump, a gas heater, a solar heater, a salt chlorine generator, and a
+ * light. This class is not currently extensible: adding equipment to the system would require
+ * that the class be modified.
  *
  * <p>Instances of this class automatically keep the pool controller's clock synchronized with
  * local time (including daylight saving time transitions).
@@ -41,6 +42,9 @@ public class PoolController implements Closeable {
     /** Fair binary semaphore serializing read-modify-write updates to heat configuration. */
     private final Semaphore heatConfigPermit = new Semaphore(1, true);
 
+    /** Fair binary semaphore serializing read-modify-write updates to chlorinator configuration. */
+    private final Semaphore chlorinatorConfigPermit = new Semaphore(1, true);
+
     /** Number of seconds we attempt to get a message from bus before we declare pool unreachable */
     private static final long REACHABILITY_TIMEOUT = 10;
 
@@ -61,6 +65,7 @@ public class PoolController implements Closeable {
     private int spaSeekTemp;
     private HeatSource poolHeatSource;
     private HeatSource spaHeatSource;
+    private ChlorinatorStatus chlorinatorStatus;
 
     /**
      * A list of the subscriptions to this pool controller. Each change in the status of the pool
@@ -138,6 +143,12 @@ public class PoolController implements Closeable {
     /** Timestamp (from {@link System#nanoTime()}) of the last clock synchronization attempt. */
     private long lastClockSyncNanos = System.nanoTime() - MIN_CLOCK_SYNC_INTERVAL;
 
+    /** Minimum time between periodic chlorinator configuration polls, in nanoseconds. */
+    private static final long MIN_CHLORINATOR_POLL_INTERVAL = TimeUnit.SECONDS.toNanos(30);
+
+    /** Timestamp (from {@link System#nanoTime()}) of the last chlorinator configuration poll. */
+    private long lastChlorinatorPollNanos = System.nanoTime() - MIN_CHLORINATOR_POLL_INTERVAL;
+
     /**
      * Processes the given message which was received on the Pentair bus. If the message
      * represents a nontrivial state change, generates an appropriate pool status update event.
@@ -145,8 +156,8 @@ public class PoolController implements Closeable {
      */
     private void processMessage(Message msg) {
         boolean statusChanged = false;
-        if (msg instanceof SystemStatus) {
-            statusChanged = processSystemStatusUpdate((SystemStatus) msg);
+        if (msg instanceof SystemStatus statusUpdate) {
+            statusChanged = processSystemStatusUpdate(statusUpdate);
             // Daisy-chain requests to avoid collisions; clock sync occasionally stands in for HeatStatusQuery
             if (poolHeatSource != null && needsClockSync()) {
                 lastClockSyncNanos = System.nanoTime();
@@ -155,11 +166,20 @@ public class PoolController implements Closeable {
             } else {
                 attemptToSendMessage(HeatStatusQuery.INSTANCE);
             }
-        } else if (msg instanceof HeatStatus) {
-            statusChanged = processHeatStatusUpdate((HeatStatus) msg);
-            attemptToSendMessage(PumpStatusRequest.INSTANCE);// Daisy-chain reqs to avoid collisions
-        } else if (msg instanceof PumpStatus) {
-            statusChanged = processPumpStatusUpdate((PumpStatus) msg);
+        } else if (msg instanceof HeatStatus heatUpdate) {
+            statusChanged = processHeatStatusUpdate(heatUpdate);
+            attemptToSendMessage(PumpStatusRequest.INSTANCE); // Daisy-chain reqs to avoid collisions
+        } else if (msg instanceof PumpStatus pumpUpdate) {
+            statusChanged = processPumpStatusUpdate(pumpUpdate);
+            if (chlorinatorStatus == null
+                    || System.nanoTime() - lastChlorinatorPollNanos >= MIN_CHLORINATOR_POLL_INTERVAL) {
+                lastChlorinatorPollNanos = System.nanoTime();
+                attemptToSendMessage(ChlorinatorConfigurationQuery.INSTANCE);
+            }
+        } else if (msg instanceof ChlorinatorConfigurationStatus cfgUpdate) {
+            statusChanged = processChlorinatorConfigUpdate(cfgUpdate);
+        } else if (msg instanceof us.bloch.pool.hardware.ChlorinatorStatus cellStatus) {
+            statusChanged = processDirectChlorinatorStatusUpdate(cellStatus);
         } else if (msg == null) { // Handle unreachable pool controller
             if (!(latestStatus instanceof UnreachablePoolStatus)) { // Never issue two in sequence
                 if (latestStatus == null) // We've never heard from the pool controller before
@@ -171,17 +191,17 @@ public class PoolController implements Closeable {
             return;
         }
 
-        // If msg indicated a status change (or recovery from unreachability), and we've received initial system and heat status...
+        // If msg indicated a status change (or recovery from unreachability), and we've received initial system, heat, and chlorinator status...
         if ((statusChanged || (msg instanceof SystemStatus && latestStatus instanceof UnreachablePoolStatus))
-                && (activeFeatures != null) && (poolHeatSource != null)) {
+                && (activeFeatures != null) && (poolHeatSource != null) && (chlorinatorStatus != null)) {
             // ...generate an appropriate status change event
             if (activeBody == null) {
                 generateEvent(new InactivePoolStatus(time, activeFeatures, airTemp,
-                        poolSeekTemp, spaSeekTemp, poolHeatSource, spaHeatSource));
+                        poolSeekTemp, spaSeekTemp, poolHeatSource, spaHeatSource, chlorinatorStatus));
             } else {
                 generateEvent(new ActivePoolStatus(time, activeFeatures, activeBody,
                         airTemp, waterTemp, pumpSpeedInRpm, pumpPowerInWatts,
-                        poolSeekTemp, spaSeekTemp, poolHeatSource, spaHeatSource));
+                        poolSeekTemp, spaSeekTemp, poolHeatSource, spaHeatSource, chlorinatorStatus));
             }
         }
     }
@@ -221,10 +241,10 @@ public class PoolController implements Closeable {
         if (oldActiveFeatures == null)
             return true;
 
-        // todo This looks awfully complicate. Do we need the activeBody check and final disjunct?
-        return airTemp != oldAirTemp || activeBody != oldActiveBody  || waterTemp != oldWaterTemp
-                || activeBody == null && activeFeatures.contains(Feature.LIGHT) != oldActiveFeatures.contains(Feature.LIGHT)
-                || activeBody != null && (!activeFeatures.equals(oldActiveFeatures));
+        return airTemp != oldAirTemp || activeBody != oldActiveBody
+                || (activeBody == null
+                        ? activeFeatures.contains(Feature.LIGHT) != oldActiveFeatures.contains(Feature.LIGHT)
+                        : waterTemp != oldWaterTemp || !activeFeatures.equals(oldActiveFeatures));
     }
 
     /** Processes the given pump status update. Returns true if it represents a state change. */
@@ -239,7 +259,7 @@ public class PoolController implements Closeable {
                 && (pumpSpeedInRpm != oldPumpSpeedInRpm || pumpPowerInWatts != oldPumpPowerInWatts);
     }
 
-    //** Processes the given heat status update. Returns true if it represents a state change. */
+    /** Processes the given heat status update. Returns true if it represents a state change. */
     private boolean processHeatStatusUpdate(HeatStatus statusUpdate) {
         int oldPoolSeekTemp = poolSeekTemp;
         int oldSpaSeekTemp = spaSeekTemp;
@@ -253,6 +273,35 @@ public class PoolController implements Closeable {
 
         return poolSeekTemp != oldPoolSeekTemp || spaSeekTemp != oldSpaSeekTemp
                 || poolHeatSource != oldPoolHeatSource || spaHeatSource != oldSpaHeatSource;
+    }
+
+    /** Processes the given controller chlorinator status update. Returns true if it represents a state change. */
+    private boolean processChlorinatorConfigUpdate(ChlorinatorConfigurationStatus configUpdate) {
+        ChlorinatorStatus newStatus = new ChlorinatorStatus(
+                configUpdate.poolSetpoint,
+                configUpdate.spaSetpoint,
+                configUpdate.saltPpm,
+                ChlorinatorAlert.fromAll(configUpdate.alerts));
+        if (newStatus.equals(chlorinatorStatus))
+            return false;
+        chlorinatorStatus = newStatus;
+        return true;
+    }
+
+    /** Processes a direct chlorinator cell status reply. Returns true if it represents a state change. */
+    private boolean processDirectChlorinatorStatusUpdate(
+            us.bloch.pool.hardware.ChlorinatorStatus statusUpdate) {
+        if (chlorinatorStatus == null)
+            return false;
+        ChlorinatorStatus newStatus = new ChlorinatorStatus(
+                chlorinatorStatus.poolOutputPercent(),
+                chlorinatorStatus.spaOutputPercent(),
+                statusUpdate.saltPpm,
+                ChlorinatorAlert.fromAll(statusUpdate.alerts));
+        if (newStatus.equals(chlorinatorStatus))
+            return false;
+        chlorinatorStatus = newStatus;
+        return true;
     }
 
     /** The most recent pool status event generated by this PoolController. Protected by latestStatusLock. */
@@ -559,6 +608,44 @@ public class PoolController implements Closeable {
      */
     private HeatStatus refreshHeatStatus() throws IOException, InterruptedException {
         return bus.rpc(HeatStatusQuery.INSTANCE);
+    }
+
+    /**
+     * Sets the specified body's chlorinator output setpoint to the specified percentage.
+     *
+     * @param body the body whose chlorinator output setpoint is to be changed
+     * @param outputPercent the desired output percentage, in {@code [0, 100]}
+     * @throws NullPointerException if {@code body} is null
+     * @throws IllegalArgumentException if {@code outputPercent} is less than 0 or greater than 100
+     * @throws IOException if we can't communicate with the pool controller
+     * @throws InterruptedException if the calling thread is interrupted while waiting
+     */
+    public void setChlorinatorOutput(Body body, int outputPercent)
+            throws IOException, InterruptedException {
+        Objects.requireNonNull(body, "Body must not be null.");
+        if (outputPercent < 0 || outputPercent > 100)
+            throw new IllegalArgumentException(
+                    "Chlorinator output percent out of range: " + outputPercent);
+
+        chlorinatorConfigPermit.acquire();
+        try {
+            ChlorinatorConfigurationStatus config = bus.rpc(ChlorinatorConfigurationQuery.INSTANCE);
+            int poolSetpoint = config.poolSetpoint;
+            int spaSetpoint = config.spaSetpoint;
+
+            switch (body) {
+                case POOL -> poolSetpoint = outputPercent;
+                case SPA  -> spaSetpoint  = outputPercent;
+            }
+
+            bus.rpc(new ChlorinatorConfigurationChangeRequest(
+                    poolSetpoint, spaSetpoint, config.superChlorHours));
+
+            // Attempt to propagate change to message processing thread to generate prompt status updates
+            attemptToSendMessage(ChlorinatorConfigurationQuery.INSTANCE);
+        } finally {
+            chlorinatorConfigPermit.release();
+        }
     }
 
     // Utility methods

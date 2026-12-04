@@ -1,54 +1,67 @@
 package us.bloch.pool;
 
 import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
+import java.util.Collections;
+import java.util.EnumSet;
 import java.util.Objects;
 import java.util.Set;
 
 /**
  * The status of an "active" pool, i.e., one whose water is currently circulating.
+ *
+ * @param time the time reported by the pool controller
+ * @param activeFeatures unmodifiable set of currently active features
+ * @param activeBody the active body (either pool or spa; never null)
+ * @param airTemp the temperature of the air surrounding the pool
+ * @param waterTemp the water temperature in degrees
+ * @param pumpSpeed the pump speed in RPM
+ * @param pumpPower the pump's power consumption in watts
+ * @param poolSeekTemperature the pool seek temperature
+ * @param spaSeekTemperature the spa seek temperature
+ * @param poolHeatSource the pool heat source
+ * @param spaHeatSource the spa heat source
+ * @param chlorinatorStatus the status and configuration of the salt chlorine generator
  */
-public final class ActivePoolStatus extends ReachablePoolStatus {
-    private final Body activeBody;
-    private final int waterTemp;
-    private final int pumpSpeed;
-    private final int pumpPower;
+public record ActivePoolStatus(
+        LocalTime time,
+        Set<Feature> activeFeatures,
+        Body activeBody,
+        int airTemp,
+        int waterTemp,
+        int pumpSpeed,
+        int pumpPower,
+        int poolSeekTemperature,
+        int spaSeekTemperature,
+        HeatSource poolHeatSource,
+        HeatSource spaHeatSource,
+        ChlorinatorStatus chlorinatorStatus) implements ReachablePoolStatus {
 
-    ActivePoolStatus(LocalTime time, Set<Feature> activeFeatures, Body activeBody,
-            int airTemp, int waterTemp, int pumpSpeed, int pumpPower, int poolSeekTemp,
-            int spaSeekTemp, HeatSource poolHeatSrc, HeatSource spaHeatSrc) {
-        super(time, activeFeatures, airTemp, poolSeekTemp, spaSeekTemp, poolHeatSrc, spaHeatSrc);
-        this.activeBody = Objects.requireNonNull(activeBody);
-        this.waterTemp = waterTemp;
-        this.pumpSpeed = pumpSpeed;
-        this.pumpPower = pumpPower;
-    }
+    private static final DateTimeFormatter TIME_FORMATTER = DateTimeFormatter.ofPattern("hh:mm a");
 
-    /** Returns the active body (either pool or spa). Will never be null, as system is active. */
-    public Body activeBody() {
-        return this.activeBody;
-    }
-
-    /** Returns the water temperature in degrees. */
-    public int waterTemp() {
-        return this.waterTemp;
-    }
-
-    /** Returns the pump speed in RPM. */
-    public int pumpSpeed() {
-        return this.pumpSpeed;
-    }
-
-    /** Returns the pump's power consumptions in watts. */
-    public int pumpPower() {
-        return this.pumpPower;
+    /**
+     * Validates non-null components and defensively copies {@code activeFeatures} into an
+     * unmodifiable set.
+     */
+    public ActivePoolStatus {
+        Objects.requireNonNull(time, "Time must not be null.");
+        Objects.requireNonNull(activeFeatures, "Active features must not be null.");
+        Objects.requireNonNull(activeBody, "Active body must not be null.");
+        Objects.requireNonNull(poolHeatSource, "Pool heat source must not be null.");
+        Objects.requireNonNull(spaHeatSource, "Spa heat source must not be null.");
+        Objects.requireNonNull(chlorinatorStatus, "Chlorinator status must not be null.");
+        activeFeatures = Collections.unmodifiableSet(
+                activeFeatures.isEmpty() ? EnumSet.noneOf(Feature.class) : EnumSet.copyOf(activeFeatures));
     }
 
     /** Returns a string representation of this pool status. */
-    public String toString() {
+    @Override public String toString() {
         return String.format("%s: %s on. Air: %d°, Water: %d°, Pump: %d RPM, %d watts, %s"
-                + "Pool seek: %d°, Spa seek: %d°, Pool heat src: %s, Spa heat src: %s",
+                + "Pool seek: %d°, Spa seek: %d°, Pool heat src: %s, Spa heat src: %s, "
+                + "Chlorinator: [%s]",
                 time.format(TIME_FORMATTER), activeBody, airTemp, waterTemp, pumpSpeed, pumpPower,
                 activeFeatures.isEmpty() ? "" : activeFeatures + ", ",
-                poolSeekTemp, spaSeekTemp, poolHeatSource, spaHeatSource);
+                poolSeekTemperature, spaSeekTemperature, poolHeatSource, spaHeatSource,
+                chlorinatorStatus);
     }
 }

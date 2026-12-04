@@ -7,21 +7,30 @@ import java.util.Optional;
 /**
  * The status of an unreachable pool, i.e., one with which we are unable to communicate.
  * Typically you will get this status if a power failure has shut down the pool system.
+ *
+ * @param lastContact the time of last contact, or empty if we have never contacted the controller
  */
-public final class UnreachablePoolStatus extends PoolStatus {
-    /** The time of last contact, or no value if we've never contacted the controller hardware. */
-    @SuppressWarnings("OptionalUsedAsFieldOrParameterType")
-    final Optional<LocalDateTime> lastContact;
+public record UnreachablePoolStatus(
+        @SuppressWarnings("OptionalUsedAsFieldOrParameterType")
+        Optional<LocalDateTime> lastContact) implements PoolStatus {
+
+    /**
+     * Validates that {@code lastContact} is non-null.
+     *
+     * @throws NullPointerException if {@code lastContact} is null
+     */
+    public UnreachablePoolStatus {
+        Objects.requireNonNull(lastContact, "Last contact must not be null.");
+    }
 
     /**
      * Creates an {@code UnreachablePoolStatus} instance with the given time of last contact,
-     * which must be non-null. The parameterless constructor should be used if we have never been
-     * able to contact the pool controller hardware.
+     * which must be non-null.
      *
-     * @throws NullPointerException if lastContact is null.
+     * @throws NullPointerException if {@code lastContact} is null
      */
     UnreachablePoolStatus(LocalDateTime lastContact) {
-        this.lastContact = Optional.of(Objects.requireNonNull(lastContact));
+        this(Optional.of(Objects.requireNonNull(lastContact, "Last contact must not be null.")));
     }
 
     /**
@@ -29,16 +38,11 @@ public final class UnreachablePoolStatus extends PoolStatus {
      * to contact the pool controller hardware.
      */
     UnreachablePoolStatus() {
-        this.lastContact = Optional.empty();
-    }
-
-    /** Returns The time of last contact, or empty if we've never contacted the controller. */
-    public Optional<LocalDateTime> lastContact() {
-        return lastContact;
+        this(Optional.empty());
     }
 
     /** Returns the string form of this pool status. */
-    public String toString() {
+    @Override public String toString() {
         String result = "Unable to contact pool controller";
         if (lastContact.isPresent())
             result += " since " + lastContact.get();
