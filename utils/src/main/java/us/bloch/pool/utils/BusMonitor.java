@@ -20,8 +20,13 @@ public class BusMonitor {
              PentairBus.Subscription sub = bus.subscribe()) {
             while (true) {
                 Message msg = sub.queue().take();
-                System.out.printf("[%s] %-30s %s%n", LocalTime.now().format(TIME_FMT), msg.getClass().getSimpleName(), msg);
+                System.out.printf("[%s] %-34s %s%n", LocalTime.now().format(TIME_FMT), typeName(msg.getClass()), msg);
             }
         }
+    }
+
+    private static String typeName(Class<?> cls) {
+        Class<?> enclosing = cls.getEnclosingClass();
+        return enclosing == null ? cls.getSimpleName() : enclosing.getSimpleName() + "." + cls.getSimpleName();
     }
 }

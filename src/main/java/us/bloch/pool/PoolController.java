@@ -168,17 +168,17 @@ public class PoolController implements Closeable {
             }
         } else if (msg instanceof HeatStatus heatUpdate) {
             statusChanged = processHeatStatusUpdate(heatUpdate);
-            attemptToSendMessage(PumpStatusRequest.INSTANCE); // Daisy-chain reqs to avoid collisions
-        } else if (msg instanceof PumpStatus pumpUpdate) {
+            attemptToSendMessage(Pump.StatusRequest.INSTANCE); // Daisy-chain reqs to avoid collisions
+        } else if (msg instanceof Pump.Status pumpUpdate) {
             statusChanged = processPumpStatusUpdate(pumpUpdate);
             if (chlorinatorStatus == null
                     || System.nanoTime() - lastChlorinatorPollNanos >= MIN_CHLORINATOR_POLL_INTERVAL) {
                 lastChlorinatorPollNanos = System.nanoTime();
-                attemptToSendMessage(ChlorinatorConfigurationQuery.INSTANCE);
+                attemptToSendMessage(Chlorinator.StatusQuery.INSTANCE);
             }
-        } else if (msg instanceof ChlorinatorConfigurationStatus cfgUpdate) {
+        } else if (msg instanceof Chlorinator.Status cfgUpdate) {
             statusChanged = processChlorinatorConfigUpdate(cfgUpdate);
-        } else if (msg instanceof us.bloch.pool.hardware.ChlorinatorStatus cellStatus) {
+        } else if (msg instanceof Chlorinator.OutputChangeResponse cellStatus) {
             statusChanged = processDirectChlorinatorStatusUpdate(cellStatus);
         } else if (msg == null) { // Handle unreachable pool controller
             if (!(latestStatus instanceof UnreachablePoolStatus)) { // Never issue two in sequence
@@ -248,7 +248,7 @@ public class PoolController implements Closeable {
     }
 
     /** Processes the given pump status update. Returns true if it represents a state change. */
-    private boolean processPumpStatusUpdate(PumpStatus statusUpdate) {
+    private boolean processPumpStatusUpdate(Pump.Status statusUpdate) {
         int oldPumpSpeedInRpm = pumpSpeedInRpm;
         int oldPumpPowerInWatts = pumpPowerInWatts;
 
@@ -276,7 +276,7 @@ public class PoolController implements Closeable {
     }
 
     /** Processes the given controller chlorinator status update. Returns true if it represents a state change. */
-    private boolean processChlorinatorConfigUpdate(ChlorinatorConfigurationStatus configUpdate) {
+    private boolean processChlorinatorConfigUpdate(Chlorinator.Status configUpdate) {
         ChlorinatorStatus newStatus = new ChlorinatorStatus(
                 configUpdate.poolSetpoint,
                 configUpdate.spaSetpoint,
@@ -290,7 +290,7 @@ public class PoolController implements Closeable {
 
     /** Processes a direct chlorinator cell status reply. Returns true if it represents a state change. */
     private boolean processDirectChlorinatorStatusUpdate(
-            us.bloch.pool.hardware.ChlorinatorStatus statusUpdate) {
+            Chlorinator.OutputChangeResponse statusUpdate) {
         if (chlorinatorStatus == null)
             return false;
         ChlorinatorStatus newStatus = new ChlorinatorStatus(
@@ -629,7 +629,7 @@ public class PoolController implements Closeable {
 
         chlorinatorConfigPermit.acquire();
         try {
-            ChlorinatorConfigurationStatus config = bus.rpc(ChlorinatorConfigurationQuery.INSTANCE);
+            Chlorinator.Status config = bus.rpc(Chlorinator.StatusQuery.INSTANCE);
             int poolSetpoint = config.poolSetpoint;
             int spaSetpoint = config.spaSetpoint;
 
@@ -638,11 +638,11 @@ public class PoolController implements Closeable {
                 case SPA  -> spaSetpoint  = outputPercent;
             }
 
-            bus.rpc(new ChlorinatorConfigurationChangeRequest(
+            bus.rpc(new Chlorinator.ConfigurationChangeRequest(
                     poolSetpoint, spaSetpoint, config.superChlorHours));
 
             // Attempt to propagate change to message processing thread to generate prompt status updates
-            attemptToSendMessage(ChlorinatorConfigurationQuery.INSTANCE);
+            attemptToSendMessage(Chlorinator.StatusQuery.INSTANCE);
         } finally {
             chlorinatorConfigPermit.release();
         }
