@@ -12,54 +12,60 @@ import java.util.Set;
  *
  * @param time the time reported by the pool controller
  * @param activeFeatures unmodifiable set of currently active features
+ * @param conditions unmodifiable set of active controller conditions (empty under normal operation)
  * @param activeBody the active body (either pool or spa; never null)
  * @param airTemp the temperature of the air surrounding the pool
  * @param waterTemp the water temperature in degrees
- * @param pumpSpeed the pump speed in RPM
- * @param pumpPower the pump's power consumption in watts
  * @param poolSeekTemperature the pool seek temperature
  * @param spaSeekTemperature the spa seek temperature
  * @param poolHeatSource the pool heat source
  * @param spaHeatSource the spa heat source
+ * @param pumpStatus the operating status of the variable-speed pump
  * @param chlorinatorStatus the status and configuration of the salt chlorine generator
  */
 public record ActivePoolStatus(
         LocalTime time,
         Set<Feature> activeFeatures,
+        Set<SystemCondition> conditions,
         Body activeBody,
         int airTemp,
         int waterTemp,
-        int pumpSpeed,
-        int pumpPower,
         int poolSeekTemperature,
         int spaSeekTemperature,
         HeatSource poolHeatSource,
         HeatSource spaHeatSource,
+        PumpStatus pumpStatus,
         ChlorinatorStatus chlorinatorStatus) implements ReachablePoolStatus {
 
     private static final DateTimeFormatter TIME_FORMATTER = DateTimeFormatter.ofPattern("hh:mm a");
 
     /**
-     * Validates non-null components and defensively copies {@code activeFeatures} into an
-     * unmodifiable set.
+     * Validates non-null components and defensively copies {@code activeFeatures} and
+     * {@code conditions} into unmodifiable sets.
      */
     public ActivePoolStatus {
         Objects.requireNonNull(time, "Time must not be null.");
         Objects.requireNonNull(activeFeatures, "Active features must not be null.");
+        Objects.requireNonNull(conditions, "Conditions must not be null.");
         Objects.requireNonNull(activeBody, "Active body must not be null.");
         Objects.requireNonNull(poolHeatSource, "Pool heat source must not be null.");
         Objects.requireNonNull(spaHeatSource, "Spa heat source must not be null.");
+        Objects.requireNonNull(pumpStatus, "Pump status must not be null.");
         Objects.requireNonNull(chlorinatorStatus, "Chlorinator status must not be null.");
         activeFeatures = Collections.unmodifiableSet(
                 activeFeatures.isEmpty() ? EnumSet.noneOf(Feature.class) : EnumSet.copyOf(activeFeatures));
+        conditions = Collections.unmodifiableSet(
+                conditions.isEmpty() ? EnumSet.noneOf(SystemCondition.class) : EnumSet.copyOf(conditions));
     }
 
     /** Returns a string representation of this pool status. */
     @Override public String toString() {
-        return String.format("%s: %s on. Air: %d°, Water: %d°, Pump: %d RPM, %d watts, %s"
+        return String.format("%s: %s%s on. Air: %d°, Water: %d°, Pump: %s, %s"
                 + "Pool seek: %d°, Spa seek: %d°, Pool heat src: %s, Spa heat src: %s, "
                 + "Chlorinator: [%s]",
-                time.format(TIME_FORMATTER), activeBody, airTemp, waterTemp, pumpSpeed, pumpPower,
+                time.format(TIME_FORMATTER),
+                conditions.isEmpty() ? "" : conditions + ", ",
+                activeBody, airTemp, waterTemp, pumpStatus,
                 activeFeatures.isEmpty() ? "" : activeFeatures + ", ",
                 poolSeekTemperature, spaSeekTemperature, poolHeatSource, spaHeatSource,
                 chlorinatorStatus);

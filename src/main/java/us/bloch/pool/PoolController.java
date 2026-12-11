@@ -59,12 +59,12 @@ public class PoolController implements Closeable {
     private int waterTemp;
     private Body activeBody;
     private Set<Feature> activeFeatures;
-    private int pumpSpeedInRpm;
-    private int pumpPowerInWatts;
+    private Set<SystemCondition> conditions;
     private int poolSeekTemp;
     private int spaSeekTemp;
     private HeatSource poolHeatSource;
     private HeatSource spaHeatSource;
+    private PumpStatus pumpStatus;
     private ChlorinatorStatus chlorinatorStatus;
 
     /**
@@ -191,17 +191,19 @@ public class PoolController implements Closeable {
             return;
         }
 
-        // If msg indicated a status change (or recovery from unreachability), and we've received initial system, heat, and chlorinator status...
+        // If msg indicated a status change (or recovery from unreachability), and we've received initial system, heat, pump, and chlorinator status...
         if ((statusChanged || (msg instanceof SystemStatus && latestStatus instanceof UnreachablePoolStatus))
-                && (activeFeatures != null) && (poolHeatSource != null) && (chlorinatorStatus != null)) {
+                && (activeFeatures != null) && (poolHeatSource != null)
+                && (pumpStatus != null) && (chlorinatorStatus != null)) {
             // ...generate an appropriate status change event
             if (activeBody == null) {
-                generateEvent(new InactivePoolStatus(time, activeFeatures, airTemp,
-                        poolSeekTemp, spaSeekTemp, poolHeatSource, spaHeatSource, chlorinatorStatus));
+                generateEvent(new InactivePoolStatus(time, activeFeatures, conditions, airTemp,
+                        poolSeekTemp, spaSeekTemp, poolHeatSource, spaHeatSource,
+                        pumpStatus, chlorinatorStatus));
             } else {
-                generateEvent(new ActivePoolStatus(time, activeFeatures, activeBody,
-                        airTemp, waterTemp, pumpSpeedInRpm, pumpPowerInWatts,
-                        poolSeekTemp, spaSeekTemp, poolHeatSource, spaHeatSource, chlorinatorStatus));
+                generateEvent(new ActivePoolStatus(time, activeFeatures, conditions, activeBody,
+                        airTemp, waterTemp, poolSeekTemp, spaSeekTemp, poolHeatSource, spaHeatSource,
+                        pumpStatus, chlorinatorStatus));
             }
         }
     }
@@ -224,24 +226,28 @@ public class PoolController implements Closeable {
     /**
      * Processes the given system status update and returns true if the update represents a state
      * change.
-     * */
+     */
     private boolean processSystemStatusUpdate(SystemStatus statusUpdate) {
         int oldAirTemp = airTemp;
         int oldWaterTemp = waterTemp;
         Body oldActiveBody = activeBody;
         Set<Feature> oldActiveFeatures = activeFeatures;
+        Set<SystemCondition> oldConditions = conditions;
 
         time = statusUpdate.time;
         airTemp = statusUpdate.airTemp;
         waterTemp = statusUpdate.waterTemp;
         activeBody = statusUpdate.enabledCircuits.contains(Circuit.SPA) ? Body.SPA
                 : (statusUpdate.enabledCircuits.contains(Circuit.POOL) ? Body.POOL : null);
-        activeFeatures = features(statusUpdate.enabledCircuits, statusUpdate.heaterOn);
+        activeFeatures = features(statusUpdate.enabledCircuits,
+                statusUpdate.heaterOn || statusUpdate.solarOn);
+        conditions = SystemCondition.from(statusUpdate);
 
         if (oldActiveFeatures == null)
             return true;
 
         return airTemp != oldAirTemp || activeBody != oldActiveBody
+                || !conditions.equals(oldConditions)
                 || (activeBody == null
                         ? activeFeatures.contains(Feature.LIGHT) != oldActiveFeatures.contains(Feature.LIGHT)
                         : waterTemp != oldWaterTemp || !activeFeatures.equals(oldActiveFeatures));
@@ -249,14 +255,12 @@ public class PoolController implements Closeable {
 
     /** Processes the given pump status update. Returns true if it represents a state change. */
     private boolean processPumpStatusUpdate(Pump.Status statusUpdate) {
-        int oldPumpSpeedInRpm = pumpSpeedInRpm;
-        int oldPumpPowerInWatts = pumpPowerInWatts;
-
-        pumpSpeedInRpm = statusUpdate.speedInRpm;
-        pumpPowerInWatts = statusUpdate.powerInWatts;
-
-        return activeBody != null
-                && (pumpSpeedInRpm != oldPumpSpeedInRpm || pumpPowerInWatts != oldPumpPowerInWatts);
+        PumpStatus newStatus = new PumpStatus(
+                statusUpdate.speedInRpm, statusUpdate.powerInWatts, statusUpdate.errorCode);
+        if (newStatus.equals(pumpStatus))
+            return false;
+        pumpStatus = newStatus;
+        return true;
     }
 
     /** Processes the given heat status update. Returns true if it represents a state change. */

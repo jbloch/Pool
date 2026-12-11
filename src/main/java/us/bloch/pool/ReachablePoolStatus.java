@@ -18,6 +18,14 @@ public sealed interface ReachablePoolStatus extends PoolStatus
     /** Returns the features currently turned on for the pool (e.g., light, jets, heater). */
     Set<Feature> activeFeatures();
 
+    /**
+     * Returns the transient operating conditions currently active on the pool controller
+     * (e.g., service mode, freeze protection, delay in progress), or an empty set if none.
+     *
+     * @return an unmodifiable set of active system conditions
+     */
+    Set<SystemCondition> conditions();
+
     /** Returns the pool seek temperature (below which the pool heat source will be turned on). */
     int poolSeekTemperature();
 
@@ -29,6 +37,13 @@ public sealed interface ReachablePoolStatus extends PoolStatus
 
     /** Returns the spa heat source. */
     HeatSource spaHeatSource();
+
+    /**
+     * Returns the operating status of the variable-speed pump.
+     *
+     * @return the pump status
+     */
+    PumpStatus pumpStatus();
 
     /** Returns the status and configuration of the salt chlorine generator. */
     ChlorinatorStatus chlorinatorStatus();

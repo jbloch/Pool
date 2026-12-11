@@ -1,8 +1,11 @@
 package us.bloch.pool.utils;
 
+import us.bloch.pool.hardware.FirmwareVersionQuery;
+import us.bloch.pool.hardware.FirmwareVersionStatus;
 import us.bloch.pool.hardware.Message;
 import us.bloch.pool.hardware.PentairBus;
 
+import java.io.IOException;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 
@@ -16,11 +19,18 @@ public class BusMonitor {
     public static void main(String[] args) throws Exception {
         String portName = SerialPorts.resolvePortName(args, "BusMonitor");
         System.out.println("Monitoring PentairBus on " + portName + "...");
-        try (PentairBus bus = new PentairBus(portName);
-             PentairBus.Subscription sub = bus.subscribe()) {
-            while (true) {
-                Message msg = sub.queue().take();
-                System.out.printf("[%s] %-34s %s%n", LocalTime.now().format(TIME_FMT), typeName(msg.getClass()), msg);
+        try (PentairBus bus = new PentairBus(portName)) {
+            try {
+                FirmwareVersionStatus fw = bus.rpc(FirmwareVersionQuery.INSTANCE);
+                System.out.println(fw);
+            } catch (IOException e) {
+                System.out.println("Controller firmware version unavailable (" + e.getMessage() + ")");
+            }
+            try (PentairBus.Subscription sub = bus.subscribe()) {
+                while (true) {
+                    Message msg = sub.queue().take();
+                    System.out.printf("[%s] %-34s %s%n", LocalTime.now().format(TIME_FMT), typeName(msg.getClass()), msg);
+                }
             }
         }
     }
