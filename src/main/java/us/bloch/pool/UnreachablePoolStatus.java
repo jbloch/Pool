@@ -6,12 +6,11 @@ import java.util.Optional;
 
 /**
  * The status of an unreachable pool, i.e., one with which we are unable to communicate.
- * Typically you will get this status if a power failure has shut down the pool system.
+ * Typically, you will get this status if a power failure has shut down the pool system.
  *
  * @param lastContact the time of last contact, or empty if we have never contacted the controller
  */
 public record UnreachablePoolStatus(
-        @SuppressWarnings("OptionalUsedAsFieldOrParameterType")
         Optional<LocalDateTime> lastContact) implements PoolStatus {
 
     /**

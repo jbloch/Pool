@@ -13,11 +13,13 @@ import java.time.format.DateTimeFormatter;
 public class PoolMonitor {
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm:ss.SSS");
 
-    public static void main(String[] args) throws Exception {
+    static void main(String[] args) throws Exception {
         String portName = SerialPorts.resolvePortName(args, "PoolMonitor");
+        //noinspection JavaPrintToLogpoint
         System.out.println("Monitoring PoolController on " + portName + "...");
         try (PoolController pool = new PoolController(portName);
              PoolController.Subscription sub = pool.subscribe()) {
+            //noinspection InfiniteLoopStatement
             while (true) {
                 PoolStatus status = sub.queue().take();
                 System.out.printf("[%s] %s%n", LocalTime.now().format(TIME_FMT), status);

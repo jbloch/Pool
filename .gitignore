@@ -6,7 +6,7 @@
 \#*#
 .#*
 
-# I [jjb] added this to ignore mac droppings
+# I [jjb] added this to ignore Mac droppings
 .DS_Store
 
 .idea/

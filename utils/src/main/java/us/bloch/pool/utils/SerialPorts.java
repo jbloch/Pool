@@ -11,7 +11,7 @@ final class SerialPorts {
     /**
      * Resolves the serial port name from command-line arguments. If a port name is supplied as the
      * sole argument, returns it. If no arguments are supplied and exactly one serial port exists on
-     * the system, returns that port's name. Otherwise prints usage and available ports to
+     * the system, returns that port's name. Otherwise, prints usage and available ports to
      * {@code System.err} and exits with status 1.
      */
     static String resolvePortName(String[] args, String programName) {

@@ -16,8 +16,9 @@ import java.time.format.DateTimeFormatter;
 public class BusMonitor {
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm:ss.SSS");
 
-    public static void main(String[] args) throws Exception {
+    static void main(String[] args) throws Exception {
         String portName = SerialPorts.resolvePortName(args, "BusMonitor");
+        //noinspection JavaPrintToLogpoint
         System.out.println("Monitoring PentairBus on " + portName + "...");
         try (PentairBus bus = new PentairBus(portName)) {
             try {
@@ -27,6 +28,7 @@ public class BusMonitor {
                 System.out.println("Controller firmware version unavailable (" + e.getMessage() + ")");
             }
             try (PentairBus.Subscription sub = bus.subscribe()) {
+                //noinspection InfiniteLoopStatement
                 while (true) {
                     Message msg = sub.queue().take();
                     System.out.printf("[%s] %-34s %s%n", LocalTime.now().format(TIME_FMT), typeName(msg.getClass()), msg);

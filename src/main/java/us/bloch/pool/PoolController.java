@@ -156,39 +156,44 @@ public class PoolController implements Closeable {
      */
     private void processMessage(Message msg) {
         boolean statusChanged = false;
-        if (msg instanceof SystemStatus statusUpdate) {
-            statusChanged = processSystemStatusUpdate(statusUpdate);
-            // Daisy-chain requests to avoid collisions; clock sync occasionally stands in for HeatStatusQuery
-            if (poolHeatSource != null && needsClockSync()) {
-                lastClockSyncNanos = System.nanoTime();
-                // Round to nearest minute since ClockChangeRequest carries only hours and minutes
-                attemptToSendMessage(new ClockChangeRequest(LocalDateTime.now().plusSeconds(30)));
-            } else {
-                attemptToSendMessage(HeatStatusQuery.INSTANCE);
+        switch (msg) {
+            case SystemStatus statusUpdate -> {
+                statusChanged = processSystemStatusUpdate(statusUpdate);
+                // Daisy-chain requests to avoid collisions; clock sync occasionally stands in for HeatStatusQuery
+                if (poolHeatSource != null && needsClockSync()) {
+                    lastClockSyncNanos = System.nanoTime();
+                    // Round to nearest minute since ClockChangeRequest carries only hours and minutes
+                    attemptToSendMessage(new ClockChangeRequest(LocalDateTime.now().plusSeconds(30)));
+                } else {
+                    attemptToSendMessage(HeatStatusQuery.INSTANCE);
+                }
             }
-        } else if (msg instanceof HeatStatus heatUpdate) {
-            statusChanged = processHeatStatusUpdate(heatUpdate);
-            attemptToSendMessage(Pump.StatusRequest.INSTANCE); // Daisy-chain reqs to avoid collisions
-        } else if (msg instanceof Pump.Status pumpUpdate) {
-            statusChanged = processPumpStatusUpdate(pumpUpdate);
-            if (chlorinatorStatus == null
-                    || System.nanoTime() - lastChlorinatorPollNanos >= MIN_CHLORINATOR_POLL_INTERVAL) {
-                lastChlorinatorPollNanos = System.nanoTime();
-                attemptToSendMessage(Chlorinator.StatusQuery.INSTANCE);
+            case HeatStatus heatUpdate -> {
+                statusChanged = processHeatStatusUpdate(heatUpdate);
+                attemptToSendMessage(Pump.StatusRequest.INSTANCE); // Daisy-chain reqs to avoid collisions
             }
-        } else if (msg instanceof Chlorinator.Status cfgUpdate) {
-            statusChanged = processChlorinatorConfigUpdate(cfgUpdate);
-        } else if (msg instanceof Chlorinator.OutputChangeResponse cellStatus) {
-            statusChanged = processDirectChlorinatorStatusUpdate(cellStatus);
-        } else if (msg == null) { // Handle unreachable pool controller
-            if (!(latestStatus instanceof UnreachablePoolStatus)) { // Never issue two in sequence
-                if (latestStatus == null) // We've never heard from the pool controller before
-                    generateEvent(new UnreachablePoolStatus());
-                else // We were running along just fine, and the pool controller just became unreachable
-                    generateEvent(new UnreachablePoolStatus(
-                            LocalDateTime.now().minusSeconds(REACHABILITY_TIMEOUT)));
+            case Pump.Status pumpUpdate -> {
+                statusChanged = processPumpStatusUpdate(pumpUpdate);
+                if (chlorinatorStatus == null
+                        || System.nanoTime() - lastChlorinatorPollNanos >= MIN_CHLORINATOR_POLL_INTERVAL) {
+                    lastChlorinatorPollNanos = System.nanoTime();
+                    attemptToSendMessage(Chlorinator.StatusQuery.INSTANCE);
+                }
             }
-            return;
+            case Chlorinator.Status cfgUpdate -> statusChanged = processChlorinatorConfigUpdate(cfgUpdate);
+            case Chlorinator.OutputChangeResponse cellStatus ->
+                    statusChanged = processDirectChlorinatorStatusUpdate(cellStatus);
+            case null -> {
+                if (!(latestStatus instanceof UnreachablePoolStatus)) { // Never issue two in sequence
+                    if (latestStatus == null) // We've never heard from the pool controller before
+                        generateEvent(new UnreachablePoolStatus());
+                    else // We were running along just fine, and the pool controller just became unreachable
+                        generateEvent(new UnreachablePoolStatus(
+                                LocalDateTime.now().minusSeconds(REACHABILITY_TIMEOUT)));
+                }
+                return;
+            }
+            default -> { } // Ignore unrecognized messages
         }
 
         // If msg indicated a status change (or recovery from unreachability), and we've received initial system, heat, pump, and chlorinator status...
