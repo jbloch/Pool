@@ -9,42 +9,37 @@ import java.util.Set;
  */
 public sealed interface ReachablePoolStatus extends PoolStatus
         permits ActivePoolStatus, InactivePoolStatus {
-    /** Returns the time reported by the pool controller. */
+    /** {@return the time reported by the pool controller} */
     LocalTime time();
 
-    /** Returns the temperature of the air surrounding the pool. */
+    /** {@return the temperature of the air surrounding the pool} */
     int airTemp();
 
-    /** Returns the features currently turned on for the pool (e.g., light, jets, heater). */
+    /** {@return the features currently turned on for the pool (e.g., light, jets, heater)} */
     Set<Feature> activeFeatures();
 
     /**
-     * Returns the transient operating conditions currently active on the pool controller
-     * (e.g., service mode, freeze protection, delay in progress), or an empty set if none.
-     *
-     * @return an unmodifiable set of active system conditions
+     * {@return an unmodifiable set of transient operating conditions currently active on the pool
+     * controller (e.g., service mode, freeze protection, delay in progress), or an empty set if
+     * none}
      */
     Set<SystemCondition> conditions();
 
-    /** Returns the pool seek temperature (below which the pool heat source will be turned on). */
+    /** {@return the pool seek temperature (below which the pool heat source will be turned on)} */
     int poolSeekTemperature();
 
-    /** Returns the spa seek temperature (below which the spa heat source will be turned on). */
+    /** {@return the spa seek temperature (below which the spa heat source will be turned on)} */
     int spaSeekTemperature();
 
-    /** Returns the pool heat source. */
+    /** {@return the pool heat source} */
     HeatSource poolHeatSource();
 
-    /** Returns the spa heat source. */
+    /** {@return the spa heat source} */
     HeatSource spaHeatSource();
 
-    /**
-     * Returns the operating status of the variable-speed pump.
-     *
-     * @return the pump status
-     */
+    /** {@return the operating status of the variable-speed pump} */
     PumpStatus pumpStatus();
 
-    /** Returns the status and configuration of the salt chlorine generator. */
+    /** {@return the status and configuration of the salt chlorine generator} */
     ChlorinatorStatus chlorinatorStatus();
 }

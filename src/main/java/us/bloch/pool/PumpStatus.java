@@ -26,11 +26,7 @@ public record PumpStatus(
             throw new IllegalArgumentException("Pump error code must be non-negative: " + errorCode);
     }
 
-    /**
-     * Returns {@code true} if the pump is reporting a non-zero fault code.
-     *
-     * @return {@code true} if {@code errorCode != 0}
-     */
+    /** {@return {@code true} if the pump is reporting a non-zero fault code} */
     public boolean hasError() {
         return errorCode != 0;
     }

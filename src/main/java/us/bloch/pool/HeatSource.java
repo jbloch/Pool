@@ -11,9 +11,16 @@ import static java.util.stream.Collectors.toMap;
  * The various heat sources for the pool or spa.
  */
 public enum HeatSource {
+    /** No heat. */
     UNHEATED(PentairBus.HeatSource.UNHEATED),
+
+    /** The gas (or electric) heater. */
     HEATER(PentairBus.HeatSource.HEATER),
+
+    /** The solar heater if solar temperature is high enough, otherwise gas (or electric). */
     SOLAR_PREF(PentairBus.HeatSource.SOLAR_PREF),
+
+    /** The solar heater, or no heat if the solar temperature is not high enough. */
     SOLAR(PentairBus.HeatSource.SOLAR);
 
     /** The Pentair heat source underlying this heat source. */
