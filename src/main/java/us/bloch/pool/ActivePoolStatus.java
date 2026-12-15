@@ -16,6 +16,7 @@ import java.util.Set;
  * @param activeBody the active body (either pool or spa; never null)
  * @param airTemp the temperature of the air surrounding the pool
  * @param waterTemp the water temperature in degrees
+ * @param heaterOn whether a heater (gas or solar) is currently heating the active body
  * @param poolSeekTemperature the pool seek temperature
  * @param spaSeekTemperature the spa seek temperature
  * @param poolHeatSource the pool heat source
@@ -30,6 +31,7 @@ public record ActivePoolStatus(
         Body activeBody,
         int airTemp,
         int waterTemp,
+        boolean heaterOn,
         int poolSeekTemperature,
         int spaSeekTemperature,
         HeatSource poolHeatSource,
@@ -60,12 +62,14 @@ public record ActivePoolStatus(
 
     /** Returns a string representation of this pool status. */
     @Override public String toString() {
-        return String.format("%s: %s%s on. Air: %d°, Water: %d°, Pump: %s, %s"
+        return String.format("%s: %s%s on. Air: %d°, Water: %d°, %sPump: %s, %s"
                 + "Pool seek: %d°, Spa seek: %d°, Pool heat src: %s, Spa heat src: %s, "
                 + "Chlorinator: [%s]",
                 time.format(TIME_FORMATTER),
                 conditions.isEmpty() ? "" : conditions + ", ",
-                activeBody, airTemp, waterTemp, pumpStatus,
+                activeBody, airTemp, waterTemp,
+                heaterOn ? "Heater on, " : "",
+                pumpStatus,
                 activeFeatures.isEmpty() ? "" : activeFeatures + ", ",
                 poolSeekTemperature, spaSeekTemperature, poolHeatSource, spaHeatSource,
                 chlorinatorStatus);

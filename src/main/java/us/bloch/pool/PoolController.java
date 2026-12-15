@@ -4,8 +4,11 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.util.Collections;
+import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.*;
@@ -17,13 +20,15 @@ import us.bloch.pool.hardware.PentairBus.CircuitPowerState;
 
 /**
  * A programmatic interface to a swimming pool system. This class was designed to work atop the
- * {@link PentairBus} class, but could theoretically be ported to other systems. The pool
- * system includes a spa, a pump, a gas heater, a solar heater, a salt chlorine generator, and a
- * light. This class is not currently extensible: adding equipment to the system would require
- * that the class be modified.
+ * {@link PentairBus} class (specifically a SunTouch controller with a variable-speed pump, heater,
+ * and salt chlorine generator), but could theoretically be ported to other systems. Instances are
+ * obtained via {@link #open(String)} or {@link #builder(String)}.
  *
  * <p>Instances of this class automatically keep the pool controller's clock synchronized with
- * local time (including daylight saving time transitions).
+ * local time (including daylight saving time transitions). If any features are configured via
+ * {@link Builder#prohibitWhileInactive(Feature...)}, this controller both rejects attempts to turn
+ * them on while the pool is inactive and proactively turns them off if they remain active after
+ * the pool and spa shut off.
  *
  * <p>This class is thread-safe.
  *
@@ -32,6 +37,9 @@ import us.bloch.pool.hardware.PentairBus.CircuitPowerState;
 public class PoolController implements Closeable {
     /** The Pentair bus encapsulated by this pool controller. */
     private final PentairBus bus;
+
+    /** Features that may not be active when both pool and spa are off. */
+    private final Set<Feature> prohibitedWhileInactive;
 
     /** Daemon thread monitoring the bus for incoming messages and generating status events. */
     private final Thread busMonitor;
@@ -57,6 +65,7 @@ public class PoolController implements Closeable {
     private LocalTime time;
     private int airTemp;
     private int waterTemp;
+    private boolean heaterOn;
     private Body activeBody;
     private Set<Feature> activeFeatures;
     private Set<SystemCondition> conditions;
@@ -80,19 +89,87 @@ public class PoolController implements Closeable {
     private final Set<Thread> listenerThreads = ConcurrentHashMap.newKeySet();
 
     /**
-     * Creates a {@code PoolController} for the pool system whose bus is on the named serial port.
+     * Opens a {@code PoolController} with default settings for the pool system whose bus is on the
+     * named serial port. Equivalent to {@code PoolController.builder(portName).build()}.
      *
-     * <p>Creating an instance of this class encapsulates an instance of {@link PentairBus},
-     * which starts a daemon thread to monitor the bus for incoming traffic (and possibly a few
-     * other daemon threads). Attempting to use multiple concurrent instances of this class atop
-     * the same serial port, whether in a single process or multiple processes, will yield
-     * undefined results.
+     * <p>Opening an instance of this class encapsulates an instance of {@link PentairBus}, which
+     * starts a daemon thread to monitor the bus for incoming traffic (and possibly a few other
+     * daemon threads). Attempting to use multiple concurrent instances of this class atop the same
+     * serial port, whether in a single process or multiple processes, will yield undefined results.
      *
      * @param portName the system port name or descriptor for the serial port
+     * @return a new {@code PoolController} connected to the named serial port
+     * @throws NullPointerException if {@code portName} is null
      * @throws IOException if attempting to create a {@code PentairBus} on the named port fails
      */
-    public PoolController(String portName) throws IOException {
-        bus = new PentairBus(portName);
+    public static PoolController open(String portName) throws IOException {
+        return builder(portName).build();
+    }
+
+    /**
+     * {@return a new {@link Builder} for a {@code PoolController} on the named serial port}
+     *
+     * @param portName the system port name or descriptor for the serial port
+     * @throws NullPointerException if {@code portName} is null
+     */
+    public static Builder builder(String portName) {
+        return new Builder(portName);
+    }
+
+    /**
+     * Builder for configuring and opening a {@link PoolController}. Obtain an instance via
+     * {@link PoolController#builder(String)}.
+     */
+    public static final class Builder {
+        private final String portName;
+        private final EnumSet<Feature> prohibitedWhileInactive = EnumSet.noneOf(Feature.class);
+
+        private Builder(String portName) {
+            this.portName = Objects.requireNonNull(portName, "Port name must not be null.");
+        }
+
+        /**
+         * Prohibits the specified features from being active while both {@link Body#POOL} and
+         * {@link Body#SPA} are off. This is useful for virtual high-speed pump circuits (such as
+         * jets or a spillway) that would otherwise keep the pump running when neither body is
+         * active.
+         *
+         * <p>When a feature is prohibited while inactive, {@link PoolController#setFeatureState}
+         * throws {@link IllegalArgumentException} if a caller attempts to turn it on while the
+         * pool is inactive, {@link PoolController#setBodyState} turns it off when shutting down
+         * the active body, and the controller proactively turns it off on the bus if it remains
+         * active after both bodies turn off (e.g., when a schedule ends or a remote button is
+         * pressed).
+         *
+         * <p>This method is additive and may be called multiple times.
+         *
+         * @param activeOnlyFeatures features that require an active body of water
+         * @return this builder
+         * @throws NullPointerException if {@code activeOnlyFeatures} or any element is null
+         */
+        public Builder prohibitWhileInactive(Feature... activeOnlyFeatures) {
+            Objects.requireNonNull(activeOnlyFeatures, "Features must not be null.");
+            for (Feature f : activeOnlyFeatures)
+                prohibitedWhileInactive.add(Objects.requireNonNull(f, "Feature must not be null."));
+            return this;
+        }
+
+        /**
+         * Opens and returns a {@link PoolController} configured with this builder's settings.
+         *
+         * @return a new {@code PoolController}
+         * @throws IOException if attempting to open the serial port fails
+         */
+        public PoolController build() throws IOException {
+            return new PoolController(this);
+        }
+    }
+
+    private PoolController(Builder builder) throws IOException {
+        prohibitedWhileInactive = builder.prohibitedWhileInactive.isEmpty()
+                ? Collections.emptySet()
+                : Collections.unmodifiableSet(EnumSet.copyOf(builder.prohibitedWhileInactive));
+        bus = new PentairBus(builder.portName);
         busMonitor = new Thread(() -> {
             if (closed.get())
                 return;
@@ -150,6 +227,12 @@ public class PoolController implements Closeable {
     /** Timestamp (from {@link System#nanoTime()}) of the last chlorinator configuration poll. */
     private long lastChlorinatorPollNanos = System.nanoTime() - MIN_CHLORINATOR_POLL_INTERVAL;
 
+    /** Minimum time between proactive shutoff attempts for the same prohibited feature, in nanoseconds. */
+    private static final long MIN_PROHIBITED_SHUTOFF_INTERVAL = TimeUnit.SECONDS.toNanos(5);
+
+    /** Per-feature timestamp (from {@link System#nanoTime()}) of the last proactive shutoff attempt. */
+    private final Map<Feature, Long> lastProhibitedShutoffNanos = new EnumMap<>(Feature.class);
+
     /**
      * Processes the given message which was received on the Pentair bus. If the message
      * represents a nontrivial state change, generates an appropriate pool status update event.
@@ -160,8 +243,13 @@ public class PoolController implements Closeable {
         switch (msg) {
             case SystemStatus statusUpdate -> {
                 statusChanged = processSystemStatusUpdate(statusUpdate);
-                // Daisy-chain requests to avoid collisions; clock sync occasionally stands in for HeatStatusQuery
-                if (poolHeatSource != null && needsClockSync()) {
+                // Daisy-chain requests to avoid collisions; proactive shutoff or clock sync occasionally stands in for HeatStatusQuery
+                Feature prohibitedToShutOff = nextProhibitedActiveFeature(statusUpdate);
+                if (prohibitedToShutOff != null) {
+                    lastProhibitedShutoffNanos.put(prohibitedToShutOff, System.nanoTime());
+                    attemptToSendMessage(new CircuitStateChangeRequest(
+                            prohibitedToShutOff.circuit, CircuitPowerState.OFF));
+                } else if (poolHeatSource != null && needsClockSync()) {
                     lastClockSyncNanos = System.nanoTime();
                     // Round to nearest minute since ClockChangeRequest carries only hours and minutes
                     attemptToSendMessage(new ClockChangeRequest(LocalDateTime.now().plusSeconds(30)));
@@ -208,10 +296,31 @@ public class PoolController implements Closeable {
                         pumpStatus, chlorinatorStatus));
             } else {
                 generateEvent(new ActivePoolStatus(time, activeFeatures, conditions, activeBody,
-                        airTemp, waterTemp, poolSeekTemp, spaSeekTemp, poolHeatSource, spaHeatSource,
-                        pumpStatus, chlorinatorStatus));
+                        airTemp, waterTemp, heaterOn, poolSeekTemp, spaSeekTemp,
+                        poolHeatSource, spaHeatSource, pumpStatus, chlorinatorStatus));
             }
         }
+    }
+
+    /**
+     * Returns a prohibited feature that is currently active while both bodies are off and due for
+     * a proactive shutoff command, or {@code null} if none. Skipped in Service mode (where the
+     * controller ignores remote commands) and during Freeze Protection.
+     */
+    private Feature nextProhibitedActiveFeature(SystemStatus statusUpdate) {
+        if (prohibitedWhileInactive.isEmpty() || activeBody != null
+                || statusUpdate.serviceMode || statusUpdate.freezeProtection)
+            return null;
+
+        long now = System.nanoTime();
+        for (Feature f : prohibitedWhileInactive) {
+            if (activeFeatures.contains(f)) {
+                Long last = lastProhibitedShutoffNanos.get(f);
+                if (last == null || now - last >= MIN_PROHIBITED_SHUTOFF_INTERVAL)
+                    return f;
+            }
+        }
+        return null;
     }
 
     /**
@@ -236,6 +345,7 @@ public class PoolController implements Closeable {
     private boolean processSystemStatusUpdate(SystemStatus statusUpdate) {
         int oldAirTemp = airTemp;
         int oldWaterTemp = waterTemp;
+        boolean oldHeaterOn = heaterOn;
         Body oldActiveBody = activeBody;
         Set<Feature> oldActiveFeatures = activeFeatures;
         Set<SystemCondition> oldConditions = conditions;
@@ -243,10 +353,12 @@ public class PoolController implements Closeable {
         time = statusUpdate.time;
         airTemp = statusUpdate.airTemp;
         waterTemp = statusUpdate.waterTemp;
-        activeBody = statusUpdate.enabledCircuits.contains(Circuit.SPA) ? Body.SPA
-                : (statusUpdate.enabledCircuits.contains(Circuit.POOL) ? Body.POOL : null);
-        activeFeatures = features(statusUpdate.enabledCircuits,
-                statusUpdate.heaterOn || statusUpdate.solarOn);
+        heaterOn = statusUpdate.heaterOn || statusUpdate.solarOn;
+        boolean spaOn = statusUpdate.enabledCircuits.contains(Circuit.SPA);
+        boolean poolOn = statusUpdate.enabledCircuits.contains(Circuit.POOL);
+        bothBodiesEnabled = spaOn && poolOn;
+        activeBody = spaOn ? Body.SPA : (poolOn ? Body.POOL : null);
+        activeFeatures = features(statusUpdate.enabledCircuits);
         conditions = SystemCondition.from(statusUpdate);
 
         if (oldActiveFeatures == null)
@@ -254,9 +366,8 @@ public class PoolController implements Closeable {
 
         return airTemp != oldAirTemp || activeBody != oldActiveBody
                 || !conditions.equals(oldConditions)
-                || (activeBody == null
-                        ? activeFeatures.contains(Feature.LIGHT) != oldActiveFeatures.contains(Feature.LIGHT)
-                        : waterTemp != oldWaterTemp || !activeFeatures.equals(oldActiveFeatures));
+                || !activeFeatures.equals(oldActiveFeatures)
+                || (activeBody != null && (waterTemp != oldWaterTemp || heaterOn != oldHeaterOn));
     }
 
     /** Processes the given pump status update. Returns true if it represents a state change. */
@@ -317,6 +428,9 @@ public class PoolController implements Closeable {
     /** The most recent pool status event generated by this PoolController. Protected by latestStatusLock. */
     private volatile PoolStatus latestStatus;
     private final Object latestStatusLock = new Object();
+
+    /** Whether both POOL and SPA circuits were enabled in the most recent SystemStatus. */
+    private volatile boolean bothBodiesEnabled;
 
     /** Generate a pool status update event for the given pool status. */
     private void generateEvent(PoolStatus poolStatus) {
@@ -474,14 +588,14 @@ public class PoolController implements Closeable {
      */
 
     /**
-     * Sets the specified feature to the specified power state. Attempting to turn on the jets
-     * when pool and spa are off has no effect. The same is true for attempting to turn on heat
-     * boost when the heat is off.
+     * Sets the specified feature to the specified power state.
      *
      * @param feature the feature whose power state is to be changed
      * @param state the desired power state for the feature
-     * @throws IllegalArgumentException if feature is HEATER (whose state can't be directly set)
-     * @throws NullPointerException if feature or state is null
+     * @throws NullPointerException if {@code feature} or {@code state} is null
+     * @throws IllegalArgumentException if {@code state} is {@link PowerState#ON}, {@code feature}
+     *         was configured via {@link Builder#prohibitWhileInactive(Feature...)}, and the pool
+     *         is not currently active
      * @throws IOException if we can't communicate with the pool controller
      * @throws InterruptedException if the calling thread is interrupted while waiting
      */
@@ -489,13 +603,9 @@ public class PoolController implements Closeable {
             throws IOException, InterruptedException {
         Objects.requireNonNull(feature, "Feature must not be null.");
         Objects.requireNonNull(state, "State must not be null.");
-        if (feature == Feature.HEATER)
-            throw new IllegalArgumentException("HEATER power state cannot be set directly.");
-
-        PoolStatus currentStatus = latestStatus;
-        if (feature == Feature.JETS && state == PowerState.ON
-                && (currentStatus == null || currentStatus instanceof InactivePoolStatus))
-            return;
+        if (state == PowerState.ON && prohibitedWhileInactive.contains(feature)
+                && !(latestStatus instanceof ActivePoolStatus))
+            throw new IllegalArgumentException("Feature " + feature + " is prohibited while the pool is inactive.");
 
         setCircuitState(feature.circuit, state.circuitState);
     }
@@ -505,7 +615,8 @@ public class PoolController implements Closeable {
      * power states for the pool and the spa, and prioritizes the spa state over the pool state:
      * if both are ON, the spa runs and the pool does not. This class tries to hide this: if the
      * caller turns on the pool, this method will also turn off the spa, ensuring that the pool
-     * will actually be turned on.
+     * will actually be turned on. When turning off the last active body, any active features
+     * configured via {@link Builder#prohibitWhileInactive(Feature...)} are turned off as well.
      *
      * @param body the body of water ({@link Body#POOL} or {@link Body#SPA})
      * @param state the desired power state for the body
@@ -518,11 +629,11 @@ public class PoolController implements Closeable {
         Objects.requireNonNull(body, "Body must not be null.");
         Objects.requireNonNull(state, "State must not be null.");
 
-        // Leaving jets (virtual circuit with high pump speed) on leaves pump on even if pool & spa are off
         if (state == PowerState.OFF
-                && latestStatus instanceof ReachablePoolStatus s
-                && s.activeFeatures().contains(Feature.JETS))
-            setFeatureState(Feature.JETS, PowerState.OFF);
+                && !bothBodiesEnabled && latestStatus instanceof ActivePoolStatus s && s.activeBody() == body)
+            for (Feature f : prohibitedWhileInactive)
+                if (s.activeFeatures().contains(f))
+                    setCircuitState(f.circuit, CircuitPowerState.OFF);
 
         setCircuitState(body.circuit, state.circuitState);
 
@@ -678,21 +789,17 @@ public class PoolController implements Closeable {
 
     /**
      * Returns a set consisting of the features corresponding to the circuits in the given circuit
-     * set, in conjunction with the given heater status.
+     * set.
      *
      * @param circuits the circuits to be translated into features
-     * @param heaterOn the heater status to be translated into a feature (true is on, false is off)
-     * @return the features represented by the input parameters.
+     * @return the features represented by {@code circuits}
      */
-    private static Set<Feature> features(Set<Circuit> circuits, boolean heaterOn) {
+    private static Set<Feature> features(Set<Circuit> circuits) {
         Set<Feature> result = EnumSet.noneOf(Feature.class);
 
         for (Feature f : ALL_FEATURES)
             if (circuits.contains(f.circuit))
                 result.add(f);
-
-        if (heaterOn)
-            result.add(Feature.HEATER);
 
         return result;
     }

@@ -63,7 +63,7 @@ public record InactivePoolStatus(
                 + "Pool heat src: %s, Spa heat src: %s, Chlorinator: [%s]",
                 time.format(TIME_FORMATTER),
                 conditions.isEmpty() ? "" : conditions + ", ",
-                pumpStr, airTemp, activeFeatures.contains(Feature.LIGHT) ? " Light on," : "",
+                pumpStr, airTemp, activeFeatures.isEmpty() ? "" : " " + activeFeatures + ",",
                 poolSeekTemperature, spaSeekTemperature, poolHeatSource, spaHeatSource,
                 chlorinatorStatus);
     }

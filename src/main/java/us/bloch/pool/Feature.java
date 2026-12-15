@@ -3,27 +3,33 @@ package us.bloch.pool;
 import us.bloch.pool.hardware.PentairBus.Circuit;
 
 /**
- * An attribute of this pool that can be turned on or off. All features except for
- * {@link #HEATER} can be turned on or off directly by
- * {@link PoolController#setFeatureState(Feature, PowerState)}. The heater is controlled
- * automatically by the pool controller hardware, based on configuration parameters such as the
- * pool and spa seek temperatures.
- *
- * <p>NOTE: This type is a bit of a hack, in that it consists of the features that our pool
- * system has (rather than all of the features that any pool system might provide). The
- * (internal) mapping from feature to circuit is also specific to our pool system.
+ * A controllable auxiliary or virtual feature managed by the pool controller (i.e., any
+ * controllable circuit other than {@link Body#POOL} and {@link Body#SPA}). Features can be turned
+ * on or off via {@link PoolController#setFeatureState(Feature, PowerState)}.
  */
 public enum Feature {
-    /** The pool light */
-    LIGHT(Circuit.AUX1),
+    /** Auxiliary relay circuit 1 (e.g., pool light or accessory relay). */
+    AUX1(Circuit.AUX1),
 
-    /** The jets. */
-    JETS(Circuit.AUX3),
+    /** Auxiliary relay circuit 2. */
+    AUX2(Circuit.AUX2),
 
-    /** A heater (gas or solar). */
-    HEATER(null),
+    /** Auxiliary relay circuit 3. */
+    AUX3(Circuit.AUX3),
 
-    /** Heat boost mode (which temporarily raises the temperature of the active body). */
+    /** Virtual feature circuit 1 (e.g., valve actuator or pump-speed preset). */
+    FEATURE1(Circuit.FEATURE1),
+
+    /** Virtual feature circuit 2. */
+    FEATURE2(Circuit.FEATURE2),
+
+    /** Virtual feature circuit 3. */
+    FEATURE3(Circuit.FEATURE3),
+
+    /** Virtual feature circuit 4. */
+    FEATURE4(Circuit.FEATURE4),
+
+    /** Heat boost mode (temporarily raises the setpoint of the active body). */
     HEAT_BOOST(Circuit.HEAT_BOOST);
 
     final Circuit circuit;

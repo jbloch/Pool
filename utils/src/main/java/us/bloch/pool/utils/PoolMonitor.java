@@ -17,7 +17,7 @@ public class PoolMonitor {
         String portName = SerialPorts.resolvePortName(args, "PoolMonitor");
         //noinspection JavaPrintToLogpoint
         System.out.println("Monitoring PoolController on " + portName + "...");
-        try (PoolController pool = new PoolController(portName);
+        try (PoolController pool = PoolController.open(portName);
              PoolController.Subscription sub = pool.subscribe()) {
             //noinspection InfiniteLoopStatement
             while (true) {

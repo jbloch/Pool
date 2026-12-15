@@ -15,7 +15,7 @@ public sealed interface ReachablePoolStatus extends PoolStatus
     /** {@return the temperature of the air surrounding the pool} */
     int airTemp();
 
-    /** {@return the features currently turned on for the pool (e.g., light, jets, heater)} */
+    /** {@return the features currently turned on for the pool (e.g., {@link Feature#AUX1})} */
     Set<Feature> activeFeatures();
 
     /**
