@@ -2,6 +2,7 @@ package us.bloch.pool;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.Collections;
@@ -28,7 +29,9 @@ import us.bloch.pool.hardware.PentairBus.CircuitPowerState;
  * local time (including daylight saving time transitions). If any features are configured via
  * {@link Builder#prohibitWhileInactive(Feature...)}, this controller both rejects attempts to turn
  * them on while the pool is inactive and proactively turns them off if they remain active after
- * the pool and spa shut off.
+ * the pool and spa shut off. If a {@link ChlorinatorPolicy} is configured via
+ * {@link Builder#chlorinatorPolicy(ChlorinatorPolicy)}, this controller automatically adjusts the
+ * pool's chlorinator output once per day based on the stabilized pool water temperature.
  *
  * <p>This class is thread-safe.
  *
@@ -40,6 +43,9 @@ public class PoolController implements Closeable {
 
     /** Features that may not be active when both pool and spa are off. */
     private final Set<Feature> prohibitedWhileInactive;
+
+    /** Policy for automatic daily pool chlorinator adjustment, or {@code null} if disabled. */
+    private final ChlorinatorPolicy chlorinatorPolicy;
 
     /** Daemon thread monitoring the bus for incoming messages and generating status events. */
     private final Thread busMonitor;
@@ -123,6 +129,7 @@ public class PoolController implements Closeable {
     public static final class Builder {
         private final String portName;
         private final EnumSet<Feature> prohibitedWhileInactive = EnumSet.noneOf(Feature.class);
+        private ChlorinatorPolicy chlorinatorPolicy;
 
         private Builder(String portName) {
             this.portName = Objects.requireNonNull(portName, "Port name must not be null.");
@@ -155,6 +162,26 @@ public class PoolController implements Closeable {
         }
 
         /**
+         * Enables automatic daily adjustment of the pool chlorinator's output percentage according
+         * to the specified policy. Each calendar day, after {@link Body#POOL} has circulated long
+         * enough for the water temperature reading to stabilize, the controller invokes
+         * {@code policy} with the averaged pool water temperature and updates {@link Body#POOL}'s
+         * chlorinator setpoint if needed (leaving {@link Body#SPA}'s setpoint untouched).
+         *
+         * <p>Manual calls to {@link PoolController#setChlorinatorOutput(Body, int)} for
+         * {@link Body#POOL} remain permitted and override automatic control for the rest of the
+         * calendar day.
+         *
+         * @param policy the policy that maps stabilized pool water temperature to output percentage
+         * @return this builder
+         * @throws NullPointerException if {@code policy} is null
+         */
+        public Builder chlorinatorPolicy(ChlorinatorPolicy policy) {
+            this.chlorinatorPolicy = Objects.requireNonNull(policy, "Chlorinator policy must not be null.");
+            return this;
+        }
+
+        /**
          * Opens and returns a {@link PoolController} configured with this builder's settings.
          *
          * @return a new {@code PoolController}
@@ -169,6 +196,7 @@ public class PoolController implements Closeable {
         prohibitedWhileInactive = builder.prohibitedWhileInactive.isEmpty()
                 ? Collections.emptySet()
                 : Collections.unmodifiableSet(EnumSet.copyOf(builder.prohibitedWhileInactive));
+        chlorinatorPolicy = builder.chlorinatorPolicy;
         bus = new PentairBus(builder.portName);
         busMonitor = new Thread(() -> {
             if (closed.get())
@@ -210,6 +238,9 @@ public class PoolController implements Closeable {
             latestStatusLock.notifyAll();
         }
         busMonitor.interrupt();
+        Thread autoThread = autoChlorinatorThread;
+        if (autoThread != null)
+            autoThread.interrupt();
         for (Thread thread : listenerThreads)
             thread.interrupt();
         bus.close();
@@ -233,6 +264,36 @@ public class PoolController implements Closeable {
     /** Per-feature timestamp (from {@link System#nanoTime()}) of the last proactive shutoff attempt. */
     private final Map<Feature, Long> lastProhibitedShutoffNanos = new EnumMap<>(Feature.class);
 
+    /** Minimum continuous pool circulation time before sampling water temperature for auto-chlorination. */
+    private static final long POOL_TEMP_SETTLE_NANOS = TimeUnit.MINUTES.toNanos(5);
+
+    /** Duration over which pool water temperature readings are averaged for auto-chlorination. */
+    private static final long POOL_TEMP_SAMPLE_NANOS = TimeUnit.MINUTES.toNanos(3);
+
+    /** Maximum permitted spread (max - min) in degrees across a valid temperature sample window. */
+    private static final int MAX_SAMPLE_TEMP_RANGE = 2;
+
+    /** Minimum time between failed automatic chlorinator adjustment attempts, in nanoseconds. */
+    private static final long MIN_AUTO_CHLORINATOR_RETRY_INTERVAL = TimeUnit.MINUTES.toNanos(5);
+
+    /** Most recent date of an automatic pool chlorinator update or manual pool override. */
+    private volatile LocalDate lastAutoChlorinatorDate;
+
+    /** Whether an off-thread automatic chlorinator adjustment is currently running. */
+    private final AtomicBoolean autoChlorinatorInProgress = new AtomicBoolean();
+
+    /** Currently running automatic chlorinator thread, if any, so {@link #close()} can interrupt it. */
+    private volatile Thread autoChlorinatorThread;
+
+    /* Bus-monitor-thread-only state for pool water temperature settling and averaging. */
+    private long poolActiveSinceNanos = -1;
+    private long sampleStartNanos = -1;
+    private long sampleTempSum;
+    private int sampleTempCount;
+    private int sampleMinTemp;
+    private int sampleMaxTemp;
+    private long lastAutoChlorinatorAttemptNanos = System.nanoTime() - MIN_AUTO_CHLORINATOR_RETRY_INTERVAL;
+
     /**
      * Processes the given message which was received on the Pentair bus. If the message
      * represents a nontrivial state change, generates an appropriate pool status update event.
@@ -243,6 +304,7 @@ public class PoolController implements Closeable {
         switch (msg) {
             case SystemStatus statusUpdate -> {
                 statusChanged = processSystemStatusUpdate(statusUpdate);
+                updateAutoChlorinator(statusUpdate);
                 // Daisy-chain requests to avoid collisions; proactive shutoff or clock sync occasionally stands in for HeatStatusQuery
                 Feature prohibitedToShutOff = nextProhibitedActiveFeature(statusUpdate);
                 if (prohibitedToShutOff != null) {
@@ -321,6 +383,128 @@ public class PoolController implements Closeable {
             }
         }
         return null;
+    }
+
+    /**
+     * Advances the pool water temperature settle/average state machine and triggers an off-thread
+     * automatic chlorinator update once per calendar day after the reading has stabilized.
+     */
+    private void updateAutoChlorinator(SystemStatus statusUpdate) {
+        if (chlorinatorPolicy == null)
+            return;
+        if (activeBody != Body.POOL) {
+            poolActiveSinceNanos = sampleStartNanos = -1;
+            return;
+        }
+
+        long now = System.nanoTime();
+        if (poolActiveSinceNanos < 0) {
+            poolActiveSinceNanos = now;
+            sampleStartNanos = -1;
+            return;
+        }
+
+        LocalDate today = LocalDate.now();
+        if (today.equals(lastAutoChlorinatorDate) || statusUpdate.serviceMode || autoChlorinatorInProgress.get()) {
+            sampleStartNanos = -1;
+            return;
+        }
+        if (now - poolActiveSinceNanos < POOL_TEMP_SETTLE_NANOS
+                || now - lastAutoChlorinatorAttemptNanos < MIN_AUTO_CHLORINATOR_RETRY_INTERVAL)
+            return;
+
+        if (sampleStartNanos < 0) {
+            sampleStartNanos = now;
+            sampleTempCount = 1;
+            sampleTempSum = sampleMinTemp = waterTemp;
+            return;
+        }
+
+        sampleTempSum += waterTemp;
+        sampleTempCount++;
+        if (waterTemp < sampleMinTemp)
+            sampleMinTemp = waterTemp;
+        if (waterTemp > sampleMaxTemp)
+            sampleMaxTemp = waterTemp;
+        if (sampleMaxTemp - sampleMinTemp > MAX_SAMPLE_TEMP_RANGE) {
+            sampleStartNanos = -1; // Temperature still settling or sensor noisy; restart sample window
+            return;
+        }
+        if (now - sampleStartNanos < POOL_TEMP_SAMPLE_NANOS)
+            return;
+
+        int avgTemp = (int) Math.round((double) sampleTempSum / sampleTempCount);
+        sampleStartNanos = -1;
+        int minSane = statusUpdate.celsius ? 2 : 35;
+        int maxSane = statusUpdate.celsius ? 46 : 115;
+        if (avgTemp < minSane || avgTemp > maxSane)
+            return;
+
+        lastAutoChlorinatorAttemptNanos = now;
+        launchAutoChlorinatorUpdate(avgTemp, today);
+    }
+
+    /** Runs the configured {@link ChlorinatorPolicy} and bus update on a short-lived daemon thread. */
+    private void launchAutoChlorinatorUpdate(int avgTemp, LocalDate date) {
+        if (!autoChlorinatorInProgress.compareAndSet(false, true))
+            return;
+        Thread thread = new Thread(() -> {
+            try {
+                applyAutoChlorinatorOutput(avgTemp, date);
+            } finally {
+                autoChlorinatorThread = null;
+                autoChlorinatorInProgress.set(false);
+            }
+        }, "us.bloch.pool.PoolController auto-chlorinator");
+        thread.setDaemon(true);
+        autoChlorinatorThread = thread;
+        if (closed.get()) {
+            autoChlorinatorThread = null;
+            autoChlorinatorInProgress.set(false);
+            return;
+        }
+        thread.start();
+        if (closed.get())
+            thread.interrupt();
+    }
+
+    /** Invokes {@link #chlorinatorPolicy} and applies the resulting pool setpoint if it differs. */
+    private void applyAutoChlorinatorOutput(int avgTemp, LocalDate date) {
+        int target;
+        try {
+            target = chlorinatorPolicy.outputPercent(avgTemp);
+        } catch (RuntimeException e) {
+            System.err.printf("ChlorinatorPolicy threw an exception for water temp %d°: %s%n", avgTemp, e);
+            return;
+        }
+        if (target < 0 || target > 100) {
+            System.err.printf("ChlorinatorPolicy returned out-of-range output %d%% for water temp %d°%n",
+                    target, avgTemp);
+            return;
+        }
+
+        try {
+            chlorinatorConfigPermit.acquire();
+            try {
+                if (closed.get() || date.equals(lastAutoChlorinatorDate))
+                    return;
+                Chlorinator.Status config = bus.rpc(Chlorinator.StatusQuery.INSTANCE);
+                if (config.poolSetpoint != target) {
+                    bus.rpc(new Chlorinator.ConfigurationChangeRequest(
+                            target, config.spaSetpoint, config.superChlorHours));
+                    attemptToSendMessage(Chlorinator.StatusQuery.INSTANCE);
+                }
+                lastAutoChlorinatorDate = date;
+            } finally {
+                chlorinatorConfigPermit.release();
+            }
+        } catch (InterruptedException ignored) {
+            // Controller closed or thread interrupted; exit cleanly
+        } catch (IOException e) {
+            if (!closed.get())
+                System.err.printf("Error %s occurred when automatically setting chlorinator output to %d%%%n",
+                        e, target);
+        }
     }
 
     /**
@@ -745,7 +929,10 @@ public class PoolController implements Closeable {
     }
 
     /**
-     * Sets the specified body's chlorinator output setpoint to the specified percentage.
+     * Sets the specified body's chlorinator output setpoint to the specified percentage. If
+     * automatic chlorination was configured via {@link Builder#chlorinatorPolicy(ChlorinatorPolicy)},
+     * calling this method for {@link Body#POOL} overrides automatic adjustment for the remainder
+     * of the current calendar day.
      *
      * @param body the body whose chlorinator output setpoint is to be changed
      * @param outputPercent the desired output percentage, in {@code [0, 100]}
@@ -774,6 +961,8 @@ public class PoolController implements Closeable {
 
             bus.rpc(new Chlorinator.ConfigurationChangeRequest(
                     poolSetpoint, spaSetpoint, config.superChlorHours));
+            if (body == Body.POOL)
+                lastAutoChlorinatorDate = LocalDate.now();
 
             // Attempt to propagate change to message processing thread to generate prompt status updates
             attemptToSendMessage(Chlorinator.StatusQuery.INSTANCE);
