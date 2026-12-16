@@ -29,3 +29,14 @@ tasks.withType<Test>().configureEach {
 tasks.withType<JavaExec>().configureEach {
     jvmArgs("--enable-native-access=ALL-UNNAMED")
 }
+
+tasks.javadoc {
+    (options as StandardJavadocDocletOptions).apply {
+        bottom = "Copyright &copy; 2016&ndash;2026 Joshua Bloch. Licensed under the MIT License."
+        addBooleanOption("Werror", true)
+    }
+}
+
+tasks.check {
+    dependsOn(tasks.javadoc, gradle.includedBuild("PoolHardware").task(":check"))
+}

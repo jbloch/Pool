@@ -1,3 +1,8 @@
+/*
+ * Copyright (c) 2016-2026 Joshua Bloch
+ * SPDX-License-Identifier: MIT
+ */
+
 package us.bloch.pool.utils;
 
 import us.bloch.pool.PoolController;
