@@ -17,3 +17,6 @@ out/
 # Gradle
 .gradle/
 build/
+
+# Local run logs
+*.log

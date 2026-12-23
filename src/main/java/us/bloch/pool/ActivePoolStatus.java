@@ -5,11 +5,14 @@
 
 package us.bloch.pool;
 
+import java.time.Instant;
 import java.time.LocalTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -22,6 +25,8 @@ import java.util.Set;
  * @param airTemp the temperature of the air surrounding the pool
  * @param waterTemp the water temperature in degrees
  * @param heaterOn whether a heater (gas or solar) is currently heating the active body
+ * @param estimatedSetpointTime estimated time when the active body will reach its seek temperature
+ *        while actively heating below setpoint, or empty if not heating or insufficient data
  * @param poolSeekTemperature the pool seek temperature
  * @param spaSeekTemperature the spa seek temperature
  * @param poolHeatSource the pool heat source
@@ -37,6 +42,7 @@ public record ActivePoolStatus(
         int airTemp,
         int waterTemp,
         boolean heaterOn,
+        Optional<Instant> estimatedSetpointTime,
         int poolSeekTemperature,
         int spaSeekTemperature,
         HeatSource poolHeatSource,
@@ -55,6 +61,7 @@ public record ActivePoolStatus(
         Objects.requireNonNull(activeFeatures, "Active features must not be null.");
         Objects.requireNonNull(conditions, "Conditions must not be null.");
         Objects.requireNonNull(activeBody, "Active body must not be null.");
+        Objects.requireNonNull(estimatedSetpointTime, "Estimated setpoint time must not be null.");
         Objects.requireNonNull(poolHeatSource, "Pool heat source must not be null.");
         Objects.requireNonNull(spaHeatSource, "Spa heat source must not be null.");
         Objects.requireNonNull(pumpStatus, "Pump status must not be null.");
@@ -67,13 +74,17 @@ public record ActivePoolStatus(
 
     /** Returns a string representation of this pool status. */
     @Override public String toString() {
+        String heaterStr = !heaterOn ? "" : estimatedSetpointTime
+                .map(t -> "Heater on (est. setpoint at "
+                        + LocalTime.ofInstant(t, ZoneId.systemDefault()).format(TIME_FORMATTER) + "), ")
+                .orElse("Heater on, ");
         return String.format("%s: %s%s on. Air: %d°, Water: %d°, %sPump: %s, %s"
                 + "Pool seek: %d°, Spa seek: %d°, Pool heat src: %s, Spa heat src: %s, "
                 + "Chlorinator: [%s]",
                 time.format(TIME_FORMATTER),
                 conditions.isEmpty() ? "" : conditions + ", ",
                 activeBody, airTemp, waterTemp,
-                heaterOn ? "Heater on, " : "",
+                heaterStr,
                 pumpStatus,
                 activeFeatures.isEmpty() ? "" : activeFeatures + ", ",
                 poolSeekTemperature, spaSeekTemperature, poolHeatSource, spaHeatSource,

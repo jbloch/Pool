@@ -7,6 +7,7 @@ package us.bloch.pool;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -16,6 +17,8 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.OptionalDouble;
 import java.util.Set;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -52,6 +55,9 @@ public class PoolController implements Closeable {
     /** Policy for automatic daily pool chlorinator adjustment, or {@code null} if disabled. */
     private final ChlorinatorPolicy chlorinatorPolicy;
 
+    /** Tracks active gas-heating incidents and learned per-body heating rates. */
+    private final HeatingEstimator heatingEstimator;
+
     /** Daemon thread monitoring the bus for incoming messages and generating status events. */
     private final Thread busMonitor;
 
@@ -77,6 +83,8 @@ public class PoolController implements Closeable {
     private int airTemp;
     private int waterTemp;
     private boolean heaterOn;
+    @SuppressWarnings("OptionalUsedAsFieldOrParameterType")
+    private Optional<Instant> estimatedSetpointTime = Optional.empty();
     private Body activeBody;
     private Set<Feature> activeFeatures;
     private Set<SystemCondition> conditions;
@@ -134,6 +142,7 @@ public class PoolController implements Closeable {
     public static final class Builder {
         private final String portName;
         private final EnumSet<Feature> prohibitedWhileInactive = EnumSet.noneOf(Feature.class);
+        private final Map<Body, Double> initialHeatingRates = new EnumMap<>(Body.class);
         private ChlorinatorPolicy chlorinatorPolicy;
 
         private Builder(String portName) {
@@ -187,6 +196,27 @@ public class PoolController implements Closeable {
         }
 
         /**
+         * Seeds the estimated gas-heating rate for the specified body of water, in degrees per
+         * hour. Providing a prior rate (for example, persisted from a previous run via
+         * {@link PoolController#heatingRate(Body)}) allows {@link ActivePoolStatus#estimatedSetpointTime()}
+         * to report an estimate as soon as water temperature has stabilized, before enough live
+         * readings have accumulated for linear regression.
+         *
+         * @param body the body of water
+         * @param degreesPerHour estimated heating rate in degrees per hour (must be finite and positive)
+         * @return this builder
+         * @throws NullPointerException if {@code body} is null
+         * @throws IllegalArgumentException if {@code degreesPerHour} is not finite or {@code <= 0}
+         */
+        public Builder heatingRate(Body body, double degreesPerHour) {
+            Objects.requireNonNull(body, "Body must not be null.");
+            if (!Double.isFinite(degreesPerHour) || degreesPerHour <= 0)
+                throw new IllegalArgumentException("Heating rate must be finite and positive: " + degreesPerHour);
+            initialHeatingRates.put(body, degreesPerHour);
+            return this;
+        }
+
+        /**
          * Opens and returns a {@link PoolController} configured with this builder's settings.
          *
          * @return a new {@code PoolController}
@@ -202,6 +232,7 @@ public class PoolController implements Closeable {
                 ? Collections.emptySet()
                 : Collections.unmodifiableSet(EnumSet.copyOf(builder.prohibitedWhileInactive));
         chlorinatorPolicy = builder.chlorinatorPolicy;
+        heatingEstimator = new HeatingEstimator(builder.initialHeatingRates);
         bus = new PentairBus(builder.portName);
         busMonitor = new Thread(() -> {
             if (closed.get())
@@ -340,6 +371,8 @@ public class PoolController implements Closeable {
             case Chlorinator.OutputChangeResponse cellStatus ->
                     statusChanged = processDirectChlorinatorStatusUpdate(cellStatus);
             case null -> {
+                heatingEstimator.resetIncident();
+                estimatedSetpointTime = Optional.empty();
                 if (!(latestStatus instanceof UnreachablePoolStatus)) { // Never issue two in sequence
                     if (latestStatus == null) // We've never heard from the pool controller before
                         generateEvent(new UnreachablePoolStatus());
@@ -363,7 +396,7 @@ public class PoolController implements Closeable {
                         pumpStatus, chlorinatorStatus));
             } else {
                 generateEvent(new ActivePoolStatus(time, activeFeatures, conditions, activeBody,
-                        airTemp, waterTemp, heaterOn, poolSeekTemp, spaSeekTemp,
+                        airTemp, waterTemp, heaterOn, estimatedSetpointTime, poolSeekTemp, spaSeekTemp,
                         poolHeatSource, spaHeatSource, pumpStatus, chlorinatorStatus));
             }
         }
@@ -535,6 +568,7 @@ public class PoolController implements Closeable {
         int oldAirTemp = airTemp;
         int oldWaterTemp = waterTemp;
         boolean oldHeaterOn = heaterOn;
+        Optional<Instant> oldEstimatedSetpointTime = estimatedSetpointTime;
         Body oldActiveBody = activeBody;
         Set<Feature> oldActiveFeatures = activeFeatures;
         Set<SystemCondition> oldConditions = conditions;
@@ -549,6 +583,9 @@ public class PoolController implements Closeable {
         activeBody = spaOn ? Body.SPA : (poolOn ? Body.POOL : null);
         activeFeatures = features(statusUpdate.enabledCircuits);
         conditions = SystemCondition.from(statusUpdate);
+        estimatedSetpointTime = heatingEstimator.update(
+                activeBody, statusUpdate.heaterOn, waterTemp, activeSeekTemp(),
+                System.nanoTime(), Instant.now());
 
         if (oldActiveFeatures == null)
             return true;
@@ -556,7 +593,15 @@ public class PoolController implements Closeable {
         return airTemp != oldAirTemp || activeBody != oldActiveBody
                 || !conditions.equals(oldConditions)
                 || !activeFeatures.equals(oldActiveFeatures)
-                || (activeBody != null && (waterTemp != oldWaterTemp || heaterOn != oldHeaterOn));
+                || (activeBody != null && (waterTemp != oldWaterTemp || heaterOn != oldHeaterOn
+                        || !estimatedSetpointTime.equals(oldEstimatedSetpointTime)));
+    }
+
+    /** Returns the seek temperature of the active body, or {@code -1} if inactive or not yet known. */
+    private int activeSeekTemp() {
+        if (activeBody == null || poolHeatSource == null)
+            return -1;
+        return activeBody == Body.POOL ? poolSeekTemp : spaSeekTemp;
     }
 
     /** Processes the given pump status update. Returns true if it represents a state change. */
@@ -575,14 +620,18 @@ public class PoolController implements Closeable {
         int oldSpaSeekTemp = spaSeekTemp;
         HeatSource oldPoolHeatSource = poolHeatSource;
         HeatSource oldSpaHeatSource = spaHeatSource;
+        Optional<Instant> oldEstimatedSetpointTime = estimatedSetpointTime;
 
         poolSeekTemp = statusUpdate.poolSeekTemp;
         spaSeekTemp = statusUpdate.spaSeekTemp;
         poolHeatSource = HeatSource.from(statusUpdate.poolHeatSource);
         spaHeatSource = HeatSource.from(statusUpdate.spaHeatSource);
+        estimatedSetpointTime = heatingEstimator.updateSeekTemp(
+                activeSeekTemp(), System.nanoTime(), Instant.now());
 
         return poolSeekTemp != oldPoolSeekTemp || spaSeekTemp != oldSpaSeekTemp
-                || poolHeatSource != oldPoolHeatSource || spaHeatSource != oldSpaHeatSource;
+                || poolHeatSource != oldPoolHeatSource || spaHeatSource != oldSpaHeatSource
+                || !estimatedSetpointTime.equals(oldEstimatedSetpointTime);
     }
 
     /** Processes the given controller chlorinator status update. Returns true if it represents a state change. */
@@ -665,6 +714,23 @@ public class PoolController implements Closeable {
             }
         }
         return result;
+    }
+
+    /**
+     * {@return the current estimated gas-heating rate for {@code body} in degrees per hour, or
+     * empty if no rate has been seeded via {@link Builder#heatingRate(Body, double)} or learned
+     * from a heating incident yet}
+     *
+     * <p>The controller maintains this estimate internally using an exponentially weighted moving
+     * average across heating incidents (starting from any prior seeded via the builder). Clients
+     * that persist the rate across runs should therefore store the returned value verbatim—for
+     * example, when a heating incident ends—rather than applying additional smoothing of their own.
+     *
+     * @param body the body of water
+     * @throws NullPointerException if {@code body} is null
+     */
+    public OptionalDouble heatingRate(Body body) {
+        return heatingEstimator.heatingRate(body);
     }
 
     /**
