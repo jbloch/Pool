@@ -18,7 +18,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.OptionalDouble;
 import java.util.Set;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -142,7 +141,7 @@ public class PoolController implements Closeable {
     public static final class Builder {
         private final String portName;
         private final EnumSet<Feature> prohibitedWhileInactive = EnumSet.noneOf(Feature.class);
-        private final Map<Body, Double> initialHeatingRates = new EnumMap<>(Body.class);
+        private final Map<Body, ThermalProfile> initialThermalProfiles = new EnumMap<>(Body.class);
         private ChlorinatorPolicy chlorinatorPolicy;
 
         private Builder(String portName) {
@@ -196,23 +195,22 @@ public class PoolController implements Closeable {
         }
 
         /**
-         * Seeds the estimated gas-heating rate for the specified body of water, in degrees per
-         * hour. Providing a prior rate (for example, persisted from a previous run via
-         * {@link PoolController#heatingRate(Body)}) allows {@link ActivePoolStatus#estimatedSetpointTime()}
-         * to report an estimate as soon as water temperature has stabilized, before enough live
-         * readings have accumulated for linear regression.
+         * Seeds the estimated thermal profile for the specified body of water. Providing a prior
+         * profile (for example, persisted from a previous run via
+         * {@link PoolController#thermalProfile(Body)}) allows
+         * {@link ActivePoolStatus#estimatedSetpointTime()} to report an accurate, cooling-aware
+         * estimate as soon as water temperature has stabilized, before enough live readings have
+         * accumulated for regression.
          *
          * @param body the body of water
-         * @param degreesPerHour estimated heating rate in degrees per hour (must be finite and positive)
+         * @param profile the initial thermal profile for {@code body}
          * @return this builder
-         * @throws NullPointerException if {@code body} is null
-         * @throws IllegalArgumentException if {@code degreesPerHour} is not finite or {@code <= 0}
+         * @throws NullPointerException if {@code body} or {@code profile} is null
          */
-        public Builder heatingRate(Body body, double degreesPerHour) {
+        public Builder thermalProfile(Body body, ThermalProfile profile) {
             Objects.requireNonNull(body, "Body must not be null.");
-            if (!Double.isFinite(degreesPerHour) || degreesPerHour <= 0)
-                throw new IllegalArgumentException("Heating rate must be finite and positive: " + degreesPerHour);
-            initialHeatingRates.put(body, degreesPerHour);
+            Objects.requireNonNull(profile, "Thermal profile must not be null.");
+            initialThermalProfiles.put(body, profile);
             return this;
         }
 
@@ -232,7 +230,7 @@ public class PoolController implements Closeable {
                 ? Collections.emptySet()
                 : Collections.unmodifiableSet(EnumSet.copyOf(builder.prohibitedWhileInactive));
         chlorinatorPolicy = builder.chlorinatorPolicy;
-        heatingEstimator = new HeatingEstimator(builder.initialHeatingRates);
+        heatingEstimator = new HeatingEstimator(builder.initialThermalProfiles);
         bus = new PentairBus(builder.portName);
         busMonitor = new Thread(() -> {
             if (closed.get())
@@ -584,7 +582,7 @@ public class PoolController implements Closeable {
         activeFeatures = features(statusUpdate.enabledCircuits);
         conditions = SystemCondition.from(statusUpdate);
         estimatedSetpointTime = heatingEstimator.update(
-                activeBody, statusUpdate.heaterOn, waterTemp, activeSeekTemp(),
+                activeBody, statusUpdate.heaterOn, waterTemp, airTemp, activeSeekTemp(),
                 System.nanoTime(), Instant.now());
 
         if (oldActiveFeatures == null)
@@ -717,20 +715,20 @@ public class PoolController implements Closeable {
     }
 
     /**
-     * {@return the current estimated gas-heating rate for {@code body} in degrees per hour, or
-     * empty if no rate has been seeded via {@link Builder#heatingRate(Body, double)} or learned
-     * from a heating incident yet}
+     * {@return the current estimated thermal profile for {@code body}, or empty if no profile has
+     * been seeded via {@link Builder#thermalProfile(Body, ThermalProfile)} or learned from a
+     * heating incident yet}
      *
-     * <p>The controller maintains this estimate internally using an exponentially weighted moving
+     * <p>The controller maintains this profile internally using an exponentially weighted moving
      * average across heating incidents (starting from any prior seeded via the builder). Clients
-     * that persist the rate across runs should therefore store the returned value verbatim—for
+     * that persist the profile across runs should therefore store the returned value verbatim—for
      * example, when a heating incident ends—rather than applying additional smoothing of their own.
      *
      * @param body the body of water
      * @throws NullPointerException if {@code body} is null
      */
-    public OptionalDouble heatingRate(Body body) {
-        return heatingEstimator.heatingRate(body);
+    public Optional<ThermalProfile> thermalProfile(Body body) {
+        return heatingEstimator.thermalProfile(body);
     }
 
     /**
