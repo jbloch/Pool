@@ -14,6 +14,8 @@ import java.time.LocalTime;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -21,6 +23,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Collectors;
 
 import us.bloch.pool.hardware.*;
 import us.bloch.pool.hardware.PentairBus.Circuit;
@@ -33,10 +36,12 @@ import us.bloch.pool.hardware.PentairBus.CircuitPowerState;
  * obtained via {@link #open(String)} or {@link #builder(String)}.
  *
  * <p>Instances of this class automatically keep the pool controller's clock synchronized with
- * local time (including daylight saving time transitions). If any features are configured via
- * {@link Builder#prohibitWhileInactive(Feature...)}, this controller both rejects attempts to turn
- * them on while the pool is inactive and proactively turns them off if they remain active after
- * the pool and spa shut off. If a {@link ChlorinatorPolicy} is configured via
+ * local time (including daylight saving time transitions). Features supported by the installation
+ * (along with human-readable names and active-only constraints) may be declared via
+ * {@link Builder#feature(Feature, String)} and {@link Builder#activeOnlyFeature(Feature, String)}.
+ * For active-only features, this controller both rejects attempts to turn them on while the pool
+ * is inactive and proactively turns them off if they remain active after the pool and spa shut
+ * off. If a {@link ChlorinatorPolicy} is configured via
  * {@link Builder#chlorinatorPolicy(ChlorinatorPolicy)}, this controller automatically adjusts the
  * pool's chlorinator output once per day based on the stabilized pool water temperature.
  *
@@ -45,11 +50,17 @@ import us.bloch.pool.hardware.PentairBus.CircuitPowerState;
  * @author Josh Bloch
  */
 public class PoolController implements Closeable {
+    /** The serial port name or descriptor for the underlying bus. */
+    private final String portName;
+
     /** The Pentair bus encapsulated by this pool controller. */
     private final PentairBus bus;
 
-    /** Features that may not be active when both pool and spa are off. */
-    private final Set<Feature> prohibitedWhileInactive;
+    /** Supported features mapped to their display names, in configuration order. */
+    private final Map<Feature, String> features;
+
+    /** Features that may not be active when both pool and spa are off, in configuration order. */
+    private final Set<Feature> activeOnlyFeatures;
 
     /** Policy for automatic daily pool chlorinator adjustment, or {@code null} if disabled. */
     private final ChlorinatorPolicy chlorinatorPolicy;
@@ -140,7 +151,8 @@ public class PoolController implements Closeable {
      */
     public static final class Builder {
         private final String portName;
-        private final EnumSet<Feature> prohibitedWhileInactive = EnumSet.noneOf(Feature.class);
+        private final Map<Feature, String> features = new LinkedHashMap<>();
+        private final Set<Feature> activeOnlyFeatures = new LinkedHashSet<>();
         private final Map<Body, ThermalProfile> initialThermalProfiles = new EnumMap<>(Body.class);
         private ChlorinatorPolicy chlorinatorPolicy;
 
@@ -149,28 +161,59 @@ public class PoolController implements Closeable {
         }
 
         /**
-         * Prohibits the specified features from being active while both {@link Body#POOL} and
-         * {@link Body#SPA} are off. This is useful for virtual high-speed pump circuits (such as
-         * jets or a spillway) that would otherwise keep the pump running when neither body is
-         * active.
+         * Declares a supported feature with the specified human-readable name that may be turned
+         * on regardless of whether {@link Body#POOL} or {@link Body#SPA} is active (for example,
+         * pool lights). Features are retained in declaration order.
          *
-         * <p>When a feature is prohibited while inactive, {@link PoolController#setFeatureState}
-         * throws {@link IllegalArgumentException} if a caller attempts to turn it on while the
-         * pool is inactive, {@link PoolController#setBodyState} turns it off when shutting down
-         * the active body, and the controller proactively turns it off on the bus if it remains
-         * active after both bodies turn off (e.g., when a schedule ends or a remote button is
-         * pressed).
+         * <p>If neither this method nor {@link #activeOnlyFeature(Feature, String)} is called,
+         * the resulting {@code PoolController} supports all {@link Feature} constants under their
+         * enum names, with none prohibited while inactive.
          *
-         * <p>This method is additive and may be called multiple times.
-         *
-         * @param activeOnlyFeatures features that require an active body of water
+         * @param feature the feature supported by this pool installation
+         * @param name a non-blank human-readable name for {@code feature} (e.g., {@code "Lights"})
          * @return this builder
-         * @throws NullPointerException if {@code activeOnlyFeatures} or any element is null
+         * @throws NullPointerException if {@code feature} or {@code name} is null
+         * @throws IllegalArgumentException if {@code name} is blank or {@code feature} was already
+         *         declared on this builder
          */
-        public Builder prohibitWhileInactive(Feature... activeOnlyFeatures) {
-            Objects.requireNonNull(activeOnlyFeatures, "Features must not be null.");
-            for (Feature f : activeOnlyFeatures)
-                prohibitedWhileInactive.add(Objects.requireNonNull(f, "Feature must not be null."));
+        public Builder feature(Feature feature, String name) {
+            return addFeature(feature, name, false);
+        }
+
+        /**
+         * Declares a supported feature with the specified human-readable name that is prohibited
+         * from being active while both {@link Body#POOL} and {@link Body#SPA} are off. This is
+         * useful for virtual high-speed pump circuits (such as jets or a spillway) that would
+         * otherwise keep the pump running when neither body is active. Features are retained in
+         * declaration order.
+         *
+         * <p>For any active-only feature, {@link PoolController#setFeatureState} throws
+         * {@link IllegalArgumentException} if a caller attempts to turn it on while the pool is
+         * inactive, {@link PoolController#setBodyState} turns it off when shutting down the active
+         * body, and the controller proactively turns it off on the bus if it remains active after
+         * both bodies turn off (e.g., when a schedule ends or a remote button is pressed).
+         *
+         * @param feature the active-only feature supported by this pool installation
+         * @param name a non-blank human-readable name for {@code feature} (e.g., {@code "Jets"})
+         * @return this builder
+         * @throws NullPointerException if {@code feature} or {@code name} is null
+         * @throws IllegalArgumentException if {@code name} is blank or {@code feature} was already
+         *         declared on this builder
+         */
+        public Builder activeOnlyFeature(Feature feature, String name) {
+            return addFeature(feature, name, true);
+        }
+
+        private Builder addFeature(Feature feature, String name, boolean activeOnly) {
+            Objects.requireNonNull(feature, "Feature must not be null.");
+            Objects.requireNonNull(name, "Feature name must not be null.");
+            if (name.isBlank())
+                throw new IllegalArgumentException("Feature name must not be blank.");
+            if (features.containsKey(feature))
+                throw new IllegalArgumentException("Feature already configured: " + feature);
+            features.put(feature, name);
+            if (activeOnly)
+                activeOnlyFeatures.add(feature);
             return this;
         }
 
@@ -226,12 +269,21 @@ public class PoolController implements Closeable {
     }
 
     private PoolController(Builder builder) throws IOException {
-        prohibitedWhileInactive = builder.prohibitedWhileInactive.isEmpty()
+        portName = builder.portName;
+        Map<Feature, String> configuredFeatures = new LinkedHashMap<>();
+        if (builder.features.isEmpty()) {
+            for (Feature f : Feature.values())
+                configuredFeatures.put(f, f.name());
+        } else {
+            configuredFeatures.putAll(builder.features);
+        }
+        features = Collections.unmodifiableMap(configuredFeatures);
+        activeOnlyFeatures = builder.activeOnlyFeatures.isEmpty()
                 ? Collections.emptySet()
-                : Collections.unmodifiableSet(EnumSet.copyOf(builder.prohibitedWhileInactive));
+                : Collections.unmodifiableSet(new LinkedHashSet<>(builder.activeOnlyFeatures));
         chlorinatorPolicy = builder.chlorinatorPolicy;
         heatingEstimator = new HeatingEstimator(builder.initialThermalProfiles);
-        bus = new PentairBus(builder.portName);
+        bus = new PentairBus(portName);
         busMonitor = new Thread(() -> {
             if (closed.get())
                 return;
@@ -406,12 +458,12 @@ public class PoolController implements Closeable {
      * controller ignores remote commands) and during Freeze Protection.
      */
     private Feature nextProhibitedActiveFeature(SystemStatus statusUpdate) {
-        if (prohibitedWhileInactive.isEmpty() || activeBody != null
+        if (activeOnlyFeatures.isEmpty() || activeBody != null
                 || statusUpdate.serviceMode || statusUpdate.freezeProtection)
             return null;
 
         long now = System.nanoTime();
-        for (Feature f : prohibitedWhileInactive) {
+        for (Feature f : activeOnlyFeatures) {
             if (activeFeatures.contains(f)) {
                 Long last = lastProhibitedShutoffNanos.get(f);
                 if (last == null || now - last >= MIN_PROHIBITED_SHUTOFF_INTERVAL)
@@ -715,6 +767,60 @@ public class PoolController implements Closeable {
     }
 
     /**
+     * {@return an unmodifiable map from each supported {@link Feature} to its display name, in
+     * configuration order} If no features were explicitly declared on the {@link Builder}, this
+     * map contains all {@link Feature} constants mapped to their enum names.
+     */
+    public Map<Feature, String> features() {
+        return features;
+    }
+
+    /**
+     * {@return an unmodifiable set of features prohibited while both {@link Body#POOL} and
+     * {@link Body#SPA} are off, in configuration order}
+     */
+    public Set<Feature> activeOnlyFeatures() {
+        return activeOnlyFeatures;
+    }
+
+    /**
+     * {@return a string representation of {@code status} using this controller's configured
+     * feature names} Any active feature not present in {@link #features()} is rendered using its
+     * enum name.
+     *
+     * @param status the pool status to format
+     * @throws NullPointerException if {@code status} is null
+     */
+    public String format(PoolStatus status) {
+        Objects.requireNonNull(status, "Status must not be null.");
+        return switch (status) {
+            case ActivePoolStatus a -> a.format(this::featureName);
+            case InactivePoolStatus i -> i.format(this::featureName);
+            case UnreachablePoolStatus u -> u.toString();
+        };
+    }
+
+    private String featureName(Feature feature) {
+        return features.getOrDefault(feature, feature.name());
+    }
+
+    /**
+     * {@return a string representation of this controller, including its port and configured
+     * features}
+     */
+    @Override public String toString() {
+        String featureDesc = features.entrySet().stream()
+                .map(e -> {
+                    Feature f = e.getKey();
+                    String name = e.getValue();
+                    String label = name.equals(f.name()) ? name : name + " (" + f + ")";
+                    return activeOnlyFeatures.contains(f) ? label + " [active-only]" : label;
+                })
+                .collect(Collectors.joining(", "));
+        return "PoolController[port=" + portName + ", features=[" + featureDesc + "]]";
+    }
+
+    /**
      * {@return the current estimated thermal profile for {@code body}, or empty if no profile has
      * been seeded via {@link Builder#thermalProfile(Body, ThermalProfile)} or learned from a
      * heating incident yet}
@@ -846,9 +952,10 @@ public class PoolController implements Closeable {
      * @param feature the feature whose power state is to be changed
      * @param state the desired power state for the feature
      * @throws NullPointerException if {@code feature} or {@code state} is null
-     * @throws IllegalArgumentException if {@code state} is {@link PowerState#ON}, {@code feature}
-     *         was configured via {@link Builder#prohibitWhileInactive(Feature...)}, and the pool
-     *         is not currently active
+     * @throws IllegalArgumentException if {@code feature} is not in {@link #features()}, or if
+     *         {@code state} is {@link PowerState#ON}, {@code feature} was configured via
+     *         {@link Builder#activeOnlyFeature(Feature, String)}, and the pool is not currently
+     *         active
      * @throws IOException if we can't communicate with the pool controller
      * @throws InterruptedException if the calling thread is interrupted while waiting
      */
@@ -856,9 +963,13 @@ public class PoolController implements Closeable {
             throws IOException, InterruptedException {
         Objects.requireNonNull(feature, "Feature must not be null.");
         Objects.requireNonNull(state, "State must not be null.");
-        if (state == PowerState.ON && prohibitedWhileInactive.contains(feature)
+        String name = features.get(feature);
+        if (name == null)
+            throw new IllegalArgumentException("Unsupported feature: " + feature);
+        if (state == PowerState.ON && activeOnlyFeatures.contains(feature)
                 && !(latestStatus instanceof ActivePoolStatus))
-            throw new IllegalArgumentException("Feature " + feature + " is prohibited while the pool is inactive.");
+            throw new IllegalArgumentException(
+                    "Feature " + name + " (" + feature + ") is prohibited while the pool is inactive.");
 
         setCircuitState(feature.circuit, state.circuitState);
     }
@@ -869,7 +980,7 @@ public class PoolController implements Closeable {
      * if both are ON, the spa runs and the pool does not. This class tries to hide this: if the
      * caller turns on the pool, this method will also turn off the spa, ensuring that the pool
      * will actually be turned on. When turning off the last active body, any active features
-     * configured via {@link Builder#prohibitWhileInactive(Feature...)} are turned off as well.
+     * configured via {@link Builder#activeOnlyFeature(Feature, String)} are turned off as well.
      *
      * @param body the body of water ({@link Body#POOL} or {@link Body#SPA})
      * @param state the desired power state for the body
@@ -884,7 +995,7 @@ public class PoolController implements Closeable {
 
         if (state == PowerState.OFF
                 && !bothBodiesEnabled && latestStatus instanceof ActivePoolStatus s && s.activeBody() == body)
-            for (Feature f : prohibitedWhileInactive)
+            for (Feature f : activeOnlyFeatures)
                 if (s.activeFeatures().contains(f))
                     setCircuitState(f.circuit, CircuitPowerState.OFF);
 

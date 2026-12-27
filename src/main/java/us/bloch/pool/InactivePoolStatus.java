@@ -11,6 +11,8 @@ import java.util.Collections;
 import java.util.EnumSet;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * The status of an "inactive" pool, i.e., one whose water is not currently circulating.
@@ -60,15 +62,22 @@ public record InactivePoolStatus(
 
     /** Returns the string form of this pool status. */
     @Override public String toString() {
+        return format(Feature::name);
+    }
+
+    /** Formats this status using {@code featureNamer} to label any active features. */
+    String format(Function<Feature, String> featureNamer) {
         String pumpStr = (pumpStatus.speedInRpm() == 0 && pumpStatus.powerInWatts() == 0 && !pumpStatus.hasError())
                 ? "Pump off."
                 : "Pump: [" + pumpStatus + "].";
+        String featuresStr = activeFeatures.isEmpty() ? "" : activeFeatures.stream()
+                .map(featureNamer).collect(Collectors.joining(", ", " [", "],"));
         return String.format(
                 "%s: %s%s Air: %d°,%s Pool seek: %d°, Spa seek: %d°, "
                 + "Pool heat src: %s, Spa heat src: %s, Chlorinator: [%s]",
                 time.format(TIME_FORMATTER),
                 conditions.isEmpty() ? "" : conditions + ", ",
-                pumpStr, airTemp, activeFeatures.isEmpty() ? "" : " " + activeFeatures + ",",
+                pumpStr, airTemp, featuresStr,
                 poolSeekTemperature, spaSeekTemperature, poolHeatSource, spaHeatSource,
                 chlorinatorStatus);
     }

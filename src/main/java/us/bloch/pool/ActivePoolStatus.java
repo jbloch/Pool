@@ -14,6 +14,8 @@ import java.util.EnumSet;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * The status of an "active" pool, i.e., one whose water is currently circulating.
@@ -74,10 +76,17 @@ public record ActivePoolStatus(
 
     /** Returns a string representation of this pool status. */
     @Override public String toString() {
+        return format(Feature::name);
+    }
+
+    /** Formats this status using {@code featureNamer} to label any active features. */
+    String format(Function<Feature, String> featureNamer) {
         String heaterStr = !heaterOn ? "" : estimatedSetpointTime
                 .map(t -> "Heater on (est. setpoint at "
                         + LocalTime.ofInstant(t, ZoneId.systemDefault()).format(TIME_FORMATTER) + "), ")
                 .orElse("Heater on, ");
+        String featuresStr = activeFeatures.isEmpty() ? "" : activeFeatures.stream()
+                .map(featureNamer).collect(Collectors.joining(", ", "[", "], "));
         return String.format("%s: %s%s on. Air: %d°, Water: %d°, %sPump: %s, %s"
                 + "Pool seek: %d°, Spa seek: %d°, Pool heat src: %s, Spa heat src: %s, "
                 + "Chlorinator: [%s]",
@@ -86,7 +95,7 @@ public record ActivePoolStatus(
                 activeBody, airTemp, waterTemp,
                 heaterStr,
                 pumpStatus,
-                activeFeatures.isEmpty() ? "" : activeFeatures + ", ",
+                featuresStr,
                 poolSeekTemperature, spaSeekTemperature, poolHeatSource, spaHeatSource,
                 chlorinatorStatus);
     }

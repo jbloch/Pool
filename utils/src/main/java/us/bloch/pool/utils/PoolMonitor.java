@@ -7,20 +7,29 @@ package us.bloch.pool.utils;
 
 import us.bloch.pool.ActivePoolStatus;
 import us.bloch.pool.Body;
+import us.bloch.pool.Feature;
 import us.bloch.pool.PoolController;
 import us.bloch.pool.PoolStatus;
 import us.bloch.pool.ThermalProfile;
 
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Arrays;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.prefs.BackingStoreException;
 import java.util.prefs.Preferences;
 
 /**
  * Utility to monitor pool status events from {@link PoolController} and persist the learned spa
- * {@link ThermalProfile} across runs using {@link Preferences}. Pass a port name (e.g.,
- * {@code COM3}), or omit it if only one serial port is present.
+ * {@link ThermalProfile} across runs using {@link Preferences}.
+ *
+ * <p>Usage: {@code PoolMonitor [feature name ...] [portName]}
+ *
+ * <p>Optional alternating {@code feature name} pairs (e.g., {@code AUX1 Light AUX3 Jets AUX2
+ * Spillway}) declare the supported features and their display names. If the argument count is odd,
+ * the final argument is taken as the serial port name (e.g., {@code COM3}); otherwise the port is
+ * auto-detected if exactly one serial port is present.
  */
 public class PoolMonitor {
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm:ss.SSS");
@@ -29,8 +38,31 @@ public class PoolMonitor {
     private static final String SPA_COOLING_RATE_KEY = "spaCoolingRate";
 
     static void main(String[] args) throws Exception {
-        String portName = SerialPorts.resolvePortName(args, "PoolMonitor");
+        String[] portArgs = (args.length % 2 == 1) ? new String[]{ args[args.length - 1] } : new String[0];
+        String portName = SerialPorts.resolvePortName(portArgs, "PoolMonitor [feature name ...]");
         PoolController.Builder builder = PoolController.builder(portName);
+        int featureArgCount = args.length - portArgs.length;
+        for (int i = 0; i < featureArgCount; i += 2) {
+            Feature feature;
+            try {
+                feature = Feature.valueOf(args[i].toUpperCase(Locale.ROOT));
+            } catch (IllegalArgumentException e) {
+                System.err.println("Unknown feature: " + args[i]);
+                System.err.println("Valid features: " + Arrays.toString(Feature.values()));
+                System.err.println("Usage: PoolMonitor [feature name ...] [portName]");
+                System.exit(1);
+                return;
+            }
+            try {
+                builder.feature(feature, args[i + 1]);
+            } catch (IllegalArgumentException e) {
+                System.err.println(e.getMessage());
+                System.err.println("Usage: PoolMonitor [feature name ...] [portName]");
+                System.exit(1);
+                return;
+            }
+        }
+
         ThermalProfile savedProfile = loadSpaProfile();
         if (savedProfile != null) {
             builder.thermalProfile(Body.SPA, savedProfile);
@@ -38,15 +70,15 @@ public class PoolMonitor {
                     savedProfile.heatingRate(), savedProfile.coolingRate());
         }
 
-        //noinspection JavaPrintToLogpoint
-        System.out.println("Monitoring PoolController on " + portName + "...");
         try (PoolController pool = builder.build();
              PoolController.Subscription sub = pool.subscribe()) {
+            //noinspection JavaPrintToLogpoint
+            System.out.println("Monitoring " + pool + "...");
             boolean heatingIncidentInProgress = false;
             //noinspection InfiniteLoopStatement
             while (true) {
                 PoolStatus status = sub.queue().take();
-                System.out.printf("[%s] %s%n", LocalTime.now().format(TIME_FMT), status);
+                System.out.printf("[%s] %s%n", LocalTime.now().format(TIME_FMT), pool.format(status));
 
                 boolean heatingNow = isSpaHeating(status);
                 boolean heatingIncidentTerminated = heatingIncidentInProgress && !heatingNow;
