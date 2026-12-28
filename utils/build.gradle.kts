@@ -18,7 +18,6 @@ java {
 dependencies {
     implementation(project(":"))
     implementation("us.bloch:PoolHardware:1.0-SNAPSHOT")
-    implementation("com.fazecast:jSerialComm:2.11.4")
 }
 
 tasks.withType<JavaExec>().configureEach {

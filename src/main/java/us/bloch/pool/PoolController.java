@@ -33,7 +33,8 @@ import us.bloch.pool.hardware.PentairBus.CircuitPowerState;
  * A programmatic interface to a swimming pool system. This class was designed to work atop the
  * {@link PentairBus} class (specifically a SunTouch controller with a variable-speed pump, heater,
  * and salt chlorine generator), but could theoretically be ported to other systems. Instances are
- * obtained via {@link #open(String)} or {@link #builder(String)}.
+ * obtained via {@link #open()}, {@link #open(String)}, {@link #builder()}, or
+ * {@link #builder(String)}.
  *
  * <p>Instances of this class automatically keep the pool controller's clock synchronized with
  * local time (including daylight saving time transitions). Features supported by the installation
@@ -118,6 +119,18 @@ public class PoolController implements Closeable {
     private final Set<Thread> listenerThreads = ConcurrentHashMap.newKeySet();
 
     /**
+     * Opens a {@code PoolController} with default settings on the sole serial port present on the
+     * system. Equivalent to {@code PoolController.builder().build()}.
+     *
+     * @return a new {@code PoolController} connected to the sole serial port
+     * @throws IOException if the system does not have exactly one serial port, or if attempting to
+     *         create a {@code PentairBus} on that port fails
+     */
+    public static PoolController open() throws IOException {
+        return builder().build();
+    }
+
+    /**
      * Opens a {@code PoolController} with default settings for the pool system whose bus is on the
      * named serial port. Equivalent to {@code PoolController.builder(portName).build()}.
      *
@@ -136,28 +149,36 @@ public class PoolController implements Closeable {
     }
 
     /**
+     * {@return a new {@link Builder} for a {@code PoolController} using the sole serial port
+     * present on the system}
+     */
+    public static Builder builder() {
+        return new Builder(null);
+    }
+
+    /**
      * {@return a new {@link Builder} for a {@code PoolController} on the named serial port}
      *
      * @param portName the system port name or descriptor for the serial port
      * @throws NullPointerException if {@code portName} is null
      */
     public static Builder builder(String portName) {
-        return new Builder(portName);
+        return new Builder(Objects.requireNonNull(portName, "Port name must not be null."));
     }
 
     /**
      * Builder for configuring and opening a {@link PoolController}. Obtain an instance via
-     * {@link PoolController#builder(String)}.
+     * {@link PoolController#builder()} or {@link PoolController#builder(String)}.
      */
     public static final class Builder {
-        private final String portName;
+        private final String portName; // null means use the sole serial port on the system
         private final Map<Feature, String> features = new LinkedHashMap<>();
         private final Set<Feature> activeOnlyFeatures = new LinkedHashSet<>();
         private final Map<Body, ThermalProfile> initialThermalProfiles = new EnumMap<>(Body.class);
         private ChlorinatorPolicy chlorinatorPolicy;
 
         private Builder(String portName) {
-            this.portName = Objects.requireNonNull(portName, "Port name must not be null.");
+            this.portName = portName;
         }
 
         /**
@@ -261,7 +282,9 @@ public class PoolController implements Closeable {
          * Opens and returns a {@link PoolController} configured with this builder's settings.
          *
          * @return a new {@code PoolController}
-         * @throws IOException if attempting to open the serial port fails
+         * @throws IOException if the serial port cannot be resolved (when no port name was
+         *         specified and the system does not have exactly one serial port) or cannot be
+         *         opened
          */
         public PoolController build() throws IOException {
             return new PoolController(this);
@@ -269,7 +292,6 @@ public class PoolController implements Closeable {
     }
 
     private PoolController(Builder builder) throws IOException {
-        portName = builder.portName;
         Map<Feature, String> configuredFeatures = new LinkedHashMap<>();
         if (builder.features.isEmpty()) {
             for (Feature f : Feature.values())
@@ -283,7 +305,8 @@ public class PoolController implements Closeable {
                 : Collections.unmodifiableSet(new LinkedHashSet<>(builder.activeOnlyFeatures));
         chlorinatorPolicy = builder.chlorinatorPolicy;
         heatingEstimator = new HeatingEstimator(builder.initialThermalProfiles);
-        bus = new PentairBus(portName);
+        bus = (builder.portName != null) ? new PentairBus(builder.portName) : new PentairBus();
+        portName = bus.portName();
         busMonitor = new Thread(() -> {
             if (closed.get())
                 return;

@@ -38,10 +38,11 @@ public class PoolMonitor {
     private static final String SPA_COOLING_RATE_KEY = "spaCoolingRate";
 
     static void main(String[] args) throws Exception {
-        String[] portArgs = (args.length % 2 == 1) ? new String[]{ args[args.length - 1] } : new String[0];
-        String portName = SerialPorts.resolvePortName(portArgs, "PoolMonitor [feature name ...]");
-        PoolController.Builder builder = PoolController.builder(portName);
-        int featureArgCount = args.length - portArgs.length;
+        boolean explicitPort = (args.length % 2 == 1);
+        PoolController.Builder builder = explicitPort
+                ? PoolController.builder(args[args.length - 1])
+                : PoolController.builder();
+        int featureArgCount = explicitPort ? args.length - 1 : args.length;
         for (int i = 0; i < featureArgCount; i += 2) {
             Feature feature;
             try {

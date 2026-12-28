@@ -22,10 +22,13 @@ public class BusMonitor {
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm:ss.SSS");
 
     static void main(String[] args) throws Exception {
-        String portName = SerialPorts.resolvePortName(args, "BusMonitor");
-        //noinspection JavaPrintToLogpoint
-        System.out.println("Monitoring PentairBus on " + portName + "...");
-        try (PentairBus bus = new PentairBus(portName)) {
+        if (args.length > 1) {
+            System.err.println("Usage: BusMonitor [portName]");
+            System.exit(1);
+        }
+        try (PentairBus bus = (args.length == 1) ? new PentairBus(args[0]) : new PentairBus()) {
+            //noinspection JavaPrintToLogpoint
+            System.out.println("Monitoring PentairBus on " + bus.portName() + "...");
             try {
                 FirmwareVersionStatus fw = bus.rpc(FirmwareVersionQuery.INSTANCE);
                 System.out.println(fw);
