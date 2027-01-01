@@ -34,7 +34,8 @@ import java.util.stream.Collectors;
  * @param poolHeatSource the pool heat source
  * @param spaHeatSource the spa heat source
  * @param pumpStatus the operating status of the variable-speed pump
- * @param chlorinatorStatus the status and configuration of the salt chlorine generator
+ * @param chlorinatorStatus the status and configuration of the salt chlorine generator, or empty
+ *        if no chlorinator is enabled or reported by the controller
  */
 public record ActivePoolStatus(
         LocalTime time,
@@ -50,7 +51,7 @@ public record ActivePoolStatus(
         HeatSource poolHeatSource,
         HeatSource spaHeatSource,
         PumpStatus pumpStatus,
-        ChlorinatorStatus chlorinatorStatus) implements ReachablePoolStatus {
+        Optional<ChlorinatorStatus> chlorinatorStatus) implements ReachablePoolStatus {
 
     private static final DateTimeFormatter TIME_FORMATTER = DateTimeFormatter.ofPattern("hh:mm a");
 
@@ -87,9 +88,11 @@ public record ActivePoolStatus(
                 .orElse("Heater on, ");
         String featuresStr = activeFeatures.isEmpty() ? "" : activeFeatures.stream()
                 .map(featureNamer).collect(Collectors.joining(", ", "[", "], "));
+        String chlorinatorStr = chlorinatorStatus
+                .map(c -> ", Chlorinator: [" + c + "]")
+                .orElse("");
         return String.format("%s: %s%s on. Air: %d°, Water: %d°, %sPump: %s, %s"
-                + "Pool seek: %d°, Spa seek: %d°, Pool heat src: %s, Spa heat src: %s, "
-                + "Chlorinator: [%s]",
+                + "Pool seek: %d°, Spa seek: %d°, Pool heat src: %s, Spa heat src: %s%s",
                 time.format(TIME_FORMATTER),
                 conditions.isEmpty() ? "" : conditions + ", ",
                 activeBody, airTemp, waterTemp,
@@ -97,6 +100,6 @@ public record ActivePoolStatus(
                 pumpStatus,
                 featuresStr,
                 poolSeekTemperature, spaSeekTemperature, poolHeatSource, spaHeatSource,
-                chlorinatorStatus);
+                chlorinatorStr);
     }
 }

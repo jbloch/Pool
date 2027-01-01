@@ -6,6 +6,7 @@
 package us.bloch.pool;
 
 import java.time.LocalTime;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -45,6 +46,9 @@ public sealed interface ReachablePoolStatus extends PoolStatus
     /** {@return the operating status of the variable-speed pump} */
     PumpStatus pumpStatus();
 
-    /** {@return the status and configuration of the salt chlorine generator} */
-    ChlorinatorStatus chlorinatorStatus();
+    /**
+     * {@return the status and configuration of the salt chlorine generator, or empty if no
+     * chlorinator is enabled or reported by the controller}
+     */
+    Optional<ChlorinatorStatus> chlorinatorStatus();
 }

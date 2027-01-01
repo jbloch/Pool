@@ -104,7 +104,8 @@ public class PoolController implements Closeable {
     private HeatSource poolHeatSource;
     private HeatSource spaHeatSource;
     private PumpStatus pumpStatus;
-    private ChlorinatorStatus chlorinatorStatus;
+    @SuppressWarnings("OptionalUsedAsFieldOrParameterType")
+    private Optional<ChlorinatorStatus> chlorinatorStatus = Optional.empty();
 
     /**
      * A list of the subscriptions to this pool controller. Each change in the status of the pool
@@ -434,8 +435,7 @@ public class PoolController implements Closeable {
             }
             case Pump.Status pumpUpdate -> {
                 statusChanged = processPumpStatusUpdate(pumpUpdate);
-                if (chlorinatorStatus == null
-                        || System.nanoTime() - lastChlorinatorPollNanos >= MIN_CHLORINATOR_POLL_INTERVAL) {
+                if (System.nanoTime() - lastChlorinatorPollNanos >= MIN_CHLORINATOR_POLL_INTERVAL) {
                     lastChlorinatorPollNanos = System.nanoTime();
                     attemptToSendMessage(Chlorinator.StatusQuery.INSTANCE);
                 }
@@ -458,10 +458,9 @@ public class PoolController implements Closeable {
             default -> { } // Ignore unrecognized messages
         }
 
-        // If msg indicated a status change (or recovery from unreachability), and we've received initial system, heat, pump, and chlorinator status...
+        // If msg indicated a status change (or recovery from unreachability), and we've received initial system, heat, and pump status...
         if ((statusChanged || (msg instanceof SystemStatus && latestStatus instanceof UnreachablePoolStatus))
-                && (activeFeatures != null) && (poolHeatSource != null)
-                && (pumpStatus != null) && (chlorinatorStatus != null)) {
+                && (activeFeatures != null) && (poolHeatSource != null) && (pumpStatus != null)) {
             // ...generate an appropriate status change event
             if (activeBody == null) {
                 generateEvent(new InactivePoolStatus(time, activeFeatures, conditions, airTemp,
@@ -501,7 +500,7 @@ public class PoolController implements Closeable {
      * automatic chlorinator update once per calendar day after the reading has stabilized.
      */
     private void updateAutoChlorinator(SystemStatus statusUpdate) {
-        if (chlorinatorPolicy == null)
+        if (chlorinatorPolicy == null || chlorinatorStatus.isEmpty())
             return;
         if (activeBody != Body.POOL) {
             poolActiveSinceNanos = sampleStartNanos = -1;
@@ -600,6 +599,8 @@ public class PoolController implements Closeable {
                 if (closed.get() || date.equals(lastAutoChlorinatorDate))
                     return;
                 Chlorinator.Status config = bus.rpc(Chlorinator.StatusQuery.INSTANCE);
+                if (!config.enabled)
+                    return;
                 if (config.poolSetpoint != target) {
                     bus.rpc(new Chlorinator.ConfigurationChangeRequest(
                             target, config.spaSetpoint, config.superChlorHours));
@@ -709,11 +710,13 @@ public class PoolController implements Closeable {
 
     /** Processes the given controller chlorinator status update. Returns true if it represents a state change. */
     private boolean processChlorinatorConfigUpdate(Chlorinator.Status configUpdate) {
-        ChlorinatorStatus newStatus = new ChlorinatorStatus(
-                configUpdate.poolSetpoint,
-                configUpdate.spaSetpoint,
-                configUpdate.saltPpm,
-                ChlorinatorAlert.fromAll(configUpdate.alerts));
+        Optional<ChlorinatorStatus> newStatus = configUpdate.enabled
+                ? Optional.of(new ChlorinatorStatus(
+                        configUpdate.poolSetpoint,
+                        configUpdate.spaSetpoint,
+                        configUpdate.saltPpm,
+                        ChlorinatorAlert.fromAll(configUpdate.alerts)))
+                : Optional.empty();
         if (newStatus.equals(chlorinatorStatus))
             return false;
         chlorinatorStatus = newStatus;
@@ -723,13 +726,14 @@ public class PoolController implements Closeable {
     /** Processes a direct chlorinator cell status reply. Returns true if it represents a state change. */
     private boolean processDirectChlorinatorStatusUpdate(
             Chlorinator.OutputChangeResponse statusUpdate) {
-        if (chlorinatorStatus == null)
+        if (chlorinatorStatus.isEmpty())
             return false;
-        ChlorinatorStatus newStatus = new ChlorinatorStatus(
-                chlorinatorStatus.poolOutputPercent(),
-                chlorinatorStatus.spaOutputPercent(),
+        ChlorinatorStatus cur = chlorinatorStatus.get();
+        Optional<ChlorinatorStatus> newStatus = Optional.of(new ChlorinatorStatus(
+                cur.poolOutputPercent(),
+                cur.spaOutputPercent(),
                 statusUpdate.saltPpm,
-                ChlorinatorAlert.fromAll(statusUpdate.alerts));
+                ChlorinatorAlert.fromAll(statusUpdate.alerts)));
         if (newStatus.equals(chlorinatorStatus))
             return false;
         chlorinatorStatus = newStatus;
@@ -1141,6 +1145,7 @@ public class PoolController implements Closeable {
      * @param outputPercent the desired output percentage, in {@code [0, 100]}
      * @throws NullPointerException if {@code body} is null
      * @throws IllegalArgumentException if {@code outputPercent} is less than 0 or greater than 100
+     * @throws IllegalStateException if no chlorinator is enabled on the pool controller
      * @throws IOException if we can't communicate with the pool controller
      * @throws InterruptedException if the calling thread is interrupted while waiting
      */
@@ -1154,6 +1159,8 @@ public class PoolController implements Closeable {
         chlorinatorConfigPermit.acquire();
         try {
             Chlorinator.Status config = bus.rpc(Chlorinator.StatusQuery.INSTANCE);
+            if (!config.enabled)
+                throw new IllegalStateException("Chlorinator is not enabled.");
             int poolSetpoint = config.poolSetpoint;
             int spaSetpoint = config.spaSetpoint;
 

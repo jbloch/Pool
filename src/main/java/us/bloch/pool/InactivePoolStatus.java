@@ -10,6 +10,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -26,7 +27,8 @@ import java.util.stream.Collectors;
  * @param poolHeatSource the pool heat source
  * @param spaHeatSource the spa heat source
  * @param pumpStatus the operating status of the variable-speed pump
- * @param chlorinatorStatus the status and configuration of the salt chlorine generator
+ * @param chlorinatorStatus the status and configuration of the salt chlorine generator, or empty
+ *        if no chlorinator is enabled or reported by the controller
  */
 public record InactivePoolStatus(
         LocalTime time,
@@ -38,7 +40,7 @@ public record InactivePoolStatus(
         HeatSource poolHeatSource,
         HeatSource spaHeatSource,
         PumpStatus pumpStatus,
-        ChlorinatorStatus chlorinatorStatus) implements ReachablePoolStatus {
+        Optional<ChlorinatorStatus> chlorinatorStatus) implements ReachablePoolStatus {
 
     private static final DateTimeFormatter TIME_FORMATTER = DateTimeFormatter.ofPattern("hh:mm a");
 
@@ -72,13 +74,16 @@ public record InactivePoolStatus(
                 : "Pump: [" + pumpStatus + "].";
         String featuresStr = activeFeatures.isEmpty() ? "" : activeFeatures.stream()
                 .map(featureNamer).collect(Collectors.joining(", ", " [", "],"));
+        String chlorinatorStr = chlorinatorStatus
+                .map(c -> ", Chlorinator: [" + c + "]")
+                .orElse("");
         return String.format(
                 "%s: %s%s Air: %d°,%s Pool seek: %d°, Spa seek: %d°, "
-                + "Pool heat src: %s, Spa heat src: %s, Chlorinator: [%s]",
+                + "Pool heat src: %s, Spa heat src: %s%s",
                 time.format(TIME_FORMATTER),
                 conditions.isEmpty() ? "" : conditions + ", ",
                 pumpStr, airTemp, featuresStr,
                 poolSeekTemperature, spaSeekTemperature, poolHeatSource, spaHeatSource,
-                chlorinatorStatus);
+                chlorinatorStr);
     }
 }
